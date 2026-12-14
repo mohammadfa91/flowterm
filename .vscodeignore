@@ -1,0 +1,14 @@
+.vscode/**
+src/**
+test/**
+node_modules/**
+!node_modules/@lydell/**
+dist/**/*.map
+dist-desktop/**
+src-tauri/**
+*.png
+*.vsix
+.gitignore
+tsconfig.json
+esbuild.config.mjs
+vitest.config.*

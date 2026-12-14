@@ -1,0 +1,39 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "RTL Terminal",
+  "version": "0.1.0",
+  "identifier": "dev.rtlterminal.app",
+  "build": {
+    "beforeDevCommand": "npm run build:desktop-ui",
+    "beforeBuildCommand": "npm run build:desktop-ui",
+    "frontendDist": "../dist-desktop"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "RTL Terminal",
+        "width": 1240,
+        "height": 800,
+        "minWidth": 720,
+        "minHeight": 460,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "resources": {
+      "../node_modules/@lydell/node-pty-win32-x64/prebuilds/win32-x64/conpty/conpty.dll": "conpty.dll",
+      "../node_modules/@lydell/node-pty-win32-x64/prebuilds/win32-x64/conpty/OpenConsole.exe": "OpenConsole.exe"
+    },
+    "icon": [
+      "icons/icon.ico",
+      "icons/128x128.png",
+      "icons/32x32.png"
+    ]
+  }
+}

@@ -1,0 +1,89 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { ExtToWebviewMessage, WebviewToExtMessage } from '../shared/protocol';
+
+export type HostKind = 'vscode' | 'desktop';
+
+export interface ITerminalTransport {
+  readonly hostKind: HostKind;
+  postMessage(msg: WebviewToExtMessage): void;
+  onMessage(listener: (msg: ExtToWebviewMessage) => void): () => void;
+}
+
+interface VsCodeApi {
+  postMessage(msg: WebviewToExtMessage): void;
+  getState(): unknown;
+  setState(state: unknown): void;
+}
+
+declare function acquireVsCodeApi(): VsCodeApi;
+
+let cachedTransport: ITerminalTransport | null = null;
+
+export function getTerminalTransport(): ITerminalTransport {
+  if (cachedTransport) {
+    return cachedTransport;
+  }
+
+  if (typeof acquireVsCodeApi === 'function') {
+    document.documentElement.dataset.host = 'vscode';
+    const vscode = acquireVsCodeApi();
+    cachedTransport = {
+      hostKind: 'vscode',
+      postMessage(msg) {
+        vscode.postMessage(msg);
+      },
+      onMessage(listener) {
+        const handler = (event: MessageEvent<ExtToWebviewMessage>) => {
+          listener(event.data);
+        };
+        window.addEventListener('message', handler);
+        return () => window.removeEventListener('message', handler);
+      },
+    };
+    return cachedTransport;
+  }
+
+  document.documentElement.dataset.host = 'desktop';
+  const listeners = new Set<(msg: ExtToWebviewMessage) => void>();
+  const outboundQueue: WebviewToExtMessage[] = [];
+  let listenerReady = false;
+
+  const dispatchInvoke = (msg: WebviewToExtMessage) => {
+    void invoke('terminal_message', { msg }).catch((err) => {
+      console.error('Tauri terminal_message error:', err);
+    });
+  };
+
+  void listen<ExtToWebviewMessage>('terminal-event', (event) => {
+    for (const fn of listeners) {
+      fn(event.payload);
+    }
+  }).then(() => {
+    listenerReady = true;
+    while (outboundQueue.length > 0) {
+      const queued = outboundQueue.shift()!;
+      dispatchInvoke(queued);
+    }
+  }).catch((err) => {
+    console.error('Tauri listen error:', err);
+  });
+
+  cachedTransport = {
+    hostKind: 'desktop',
+    postMessage(msg) {
+      if (!listenerReady) {
+        outboundQueue.push(msg);
+      } else {
+        dispatchInvoke(msg);
+      }
+    },
+    onMessage(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+  return cachedTransport;
+}

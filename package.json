@@ -1,0 +1,348 @@
+{
+  "name": "rtl-terminal",
+  "displayName": "RTL Terminal",
+  "description": "Customizable VS Code terminal with native RTL/LTR direction, Vazir Persian typography, BiDi isolation, and toggleable Direct/Composer input.",
+  "version": "0.1.0",
+  "publisher": "rtl-terminal-dev",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other",
+    "Formatters"
+  ],
+  "keywords": [
+    "terminal",
+    "rtl",
+    "ltr",
+    "bidi",
+    "persian",
+    "farsi",
+    "arabic",
+    "powershell",
+    "vazir"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onView:rtlTerminal.sidebarView",
+    "onCommand:rtlTerminal.openEditor",
+    "onCommand:rtlTerminal.newSession",
+    "onCommand:rtlTerminal.openShellProfile",
+    "onCommand:rtlTerminal.focusSession",
+    "onCommand:rtlTerminal.closeSessionFromTree",
+    "onCommand:rtlTerminal.runCustomLauncher"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "rtlTerminal",
+          "title": "RTL Terminal",
+          "icon": "media/activitybar-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "rtlTerminal": [
+        {
+          "id": "rtlTerminal.sidebarView",
+          "name": "RTL Terminal"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "rtlTerminal.openEditor",
+        "title": "Open New Terminal Tab",
+        "category": "RTL Terminal",
+        "icon": "$(add)"
+      },
+      {
+        "command": "rtlTerminal.newSession",
+        "title": "New Shell Session",
+        "category": "RTL Terminal",
+        "icon": "$(add)"
+      },
+      {
+        "command": "rtlTerminal.openShellProfile",
+        "title": "Launch Shell in New Tab",
+        "category": "RTL Terminal"
+      },
+      {
+        "command": "rtlTerminal.runCustomLauncher",
+        "title": "Run Custom Launcher",
+        "category": "RTL Terminal"
+      },
+      {
+        "command": "rtlTerminal.focusSession",
+        "title": "Focus Terminal Tab",
+        "category": "RTL Terminal"
+      },
+      {
+        "command": "rtlTerminal.closeSessionFromTree",
+        "title": "Close Terminal Session",
+        "category": "RTL Terminal",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "rtlTerminal.refreshSidebar",
+        "title": "Refresh Shells",
+        "category": "RTL Terminal",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "rtlTerminal.toggleDirection",
+        "title": "Cycle Text Direction (Auto / RTL / LTR)",
+        "category": "RTL Terminal"
+      },
+      {
+        "command": "rtlTerminal.toggleInputMode",
+        "title": "Toggle Input Mode (Direct / Composer)",
+        "category": "RTL Terminal"
+      },
+      {
+        "command": "rtlTerminal.clear",
+        "title": "Clear Terminal",
+        "category": "RTL Terminal",
+        "icon": "$(clear-all)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "rtlTerminal.openEditor",
+          "when": "view == rtlTerminal.sidebarView",
+          "group": "navigation"
+        },
+        {
+          "command": "rtlTerminal.refreshSidebar",
+          "when": "view == rtlTerminal.sidebarView",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "rtlTerminal.closeSessionFromTree",
+          "when": "view == rtlTerminal.sidebarView && viewItem == activeSession",
+          "group": "inline"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "rtlTerminal.openEditor",
+        "key": "ctrl+shift+alt+t",
+        "mac": "cmd+shift+alt+t"
+      },
+      {
+        "command": "rtlTerminal.toggleDirection",
+        "key": "ctrl+shift+d",
+        "mac": "cmd+shift+d",
+        "when": "rtlTerminal.focused"
+      },
+      {
+        "command": "rtlTerminal.toggleInputMode",
+        "key": "ctrl+shift+i",
+        "mac": "cmd+shift+i",
+        "when": "rtlTerminal.focused"
+      }
+    ],
+    "configuration": {
+      "title": "RTL Terminal",
+      "properties": {
+        "rtlTerminal.defaultShell": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "pwsh",
+            "powershell",
+            "cmd",
+            "wsl",
+            "gitbash",
+            "bash",
+            "zsh"
+          ],
+          "default": "auto",
+          "description": "Default shell profile. On Windows, 'auto' prefers PowerShell 7 (pwsh) and falls back to Windows PowerShell (powershell.exe)."
+        },
+        "rtlTerminal.defaultDirection": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "rtl",
+            "ltr"
+          ],
+          "default": "auto",
+          "description": "Default text direction mode for terminal output paragraphs."
+        },
+        "rtlTerminal.defaultInputMode": {
+          "type": "string",
+          "enum": [
+            "direct",
+            "composer"
+          ],
+          "default": "direct",
+          "description": "Default input mode: 'direct' sends keystrokes directly to the PTY; 'composer' opens the RTL/LTR multi-line input bar."
+        },
+        "rtlTerminal.persianFontFamily": {
+          "type": "string",
+          "default": "'Vazir', 'Vazirmatn', 'Vazirmatn Embedded', Tahoma, sans-serif",
+          "description": "Font family used for Persian/Arabic prose and RTL lines."
+        },
+        "rtlTerminal.monoFontFamily": {
+          "type": "string",
+          "default": "'Cascadia Code', 'JetBrains Mono', Consolas, 'Courier New', monospace",
+          "description": "Monospace font family used for code blocks, tables, paths, and alternate-screen TUIs."
+        },
+        "rtlTerminal.fontSize": {
+          "type": "number",
+          "default": 14,
+          "minimum": 10,
+          "maximum": 28,
+          "description": "Base font size in pixels."
+        },
+        "rtlTerminal.lineHeight": {
+          "type": "number",
+          "default": 1.3,
+          "minimum": 1,
+          "maximum": 2.5,
+          "description": "Line height multiplier for terminal paragraphs."
+        },
+        "rtlTerminal.forceUtf8OnWindows": {
+          "type": "boolean",
+          "default": true,
+          "description": "Set UTF-8 environment variables (PYTHONUTF8, LANG) and configure PowerShell UTF-8 output encoding on Windows."
+        },
+        "rtlTerminal.bidiIsolateTokens": {
+          "type": "boolean",
+          "default": true,
+          "description": "Wrap paths, filenames, URLs, and inline code inside RTL text with isolated LTR spans so punctuation and extensions do not flip."
+        },
+        "rtlTerminal.scrollbackLines": {
+          "type": "number",
+          "default": 5000,
+          "minimum": 500,
+          "maximum": 50000,
+          "description": "Maximum scrollback lines kept per terminal session."
+        },
+        "rtlTerminal.customLaunchers": {
+          "type": "array",
+          "default": [],
+          "description": "1-click command launchers shown in the Quick Launch section of the RTL Terminal sidebar.",
+          "items": {
+            "type": "object",
+            "required": [
+              "label",
+              "command"
+            ],
+            "properties": {
+              "label": {
+                "type": "string",
+                "description": "Display label in the sidebar."
+              },
+              "command": {
+                "type": "string",
+                "description": "Command to execute after the shell starts."
+              },
+              "shell": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "pwsh",
+                  "powershell",
+                  "cmd",
+                  "wsl",
+                  "gitbash",
+                  "bash",
+                  "zsh"
+                ],
+                "default": "auto",
+                "description": "Shell profile used to run this launcher."
+              }
+            }
+          }
+        },
+        "rtlTerminal.customButtons": {
+          "type": "array",
+          "default": [],
+          "description": "Custom colored command buttons displayed in the RTL Terminal quick-command bar.",
+          "items": {
+            "type": "object",
+            "required": [
+              "label",
+              "command"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Optional stable identifier for tracking background runner sessions."
+              },
+              "label": {
+                "type": "string",
+                "description": "Display name shown on the button (supports Persian and English)."
+              },
+              "command": {
+                "type": "string",
+                "description": "Command string submitted to the terminal or executed in a background runner."
+              },
+              "color": {
+                "type": "string",
+                "default": "#1d4ed8",
+                "description": "Hex background color for the button (e.g. #1d4ed8)."
+              },
+              "submit": {
+                "type": "boolean",
+                "default": true,
+                "description": "Automatically press Enter after inserting the command (for 'send' mode)."
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "send",
+                  "runner"
+                ],
+                "default": "send",
+                "description": "send: submits to active terminal; runner: runs in its own background terminal popup."
+              },
+              "cwd": {
+                "type": "string",
+                "description": "Optional working directory when running in 'runner' mode."
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run build",
+    "build": "node esbuild.config.mjs",
+    "build:desktop-ui": "node esbuild.config.mjs --desktop-ui",
+    "watch": "node esbuild.config.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "package": "npm run build && npx --yes @vscode/vsce package --allow-missing-repository",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
+  },
+  "dependencies": {
+    "@fontsource/vazirmatn": "^5.0.0",
+    "@lydell/node-pty": "^1.2.0-beta.18",
+    "@tauri-apps/api": "^2.13.0",
+    "@xterm/headless": "^6.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/vscode": "^1.90.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.7.0",
+    "vitest": "^4.0.0"
+  }
+}
