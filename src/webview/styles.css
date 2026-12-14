@@ -34,6 +34,7 @@
 }
 
 :root[data-host="desktop"] {
+  color-scheme: dark;
   --vscode-font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
   --vscode-foreground: #d4d4d4;
   --vscode-descriptionForeground: #9da5b4;
@@ -1339,4 +1340,175 @@ body,
   padding: 8px 10px;
   background: var(--vscode-editorWidget-background, #252526);
   border-top: 1px solid var(--vscode-panel-border, rgba(255, 255, 255, 0.12));
+}
+
+/* Custom Dark Scrollbars (Desktop + Viewports) */
+:root[data-host="desktop"] ::-webkit-scrollbar,
+.rtl-viewport::-webkit-scrollbar,
+.rtl-cmd-dock-list::-webkit-scrollbar,
+.rtl-explorer-list::-webkit-scrollbar,
+.rtl-runner-viewport::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+:root[data-host="desktop"] ::-webkit-scrollbar-track,
+.rtl-viewport::-webkit-scrollbar-track,
+.rtl-cmd-dock-list::-webkit-scrollbar-track,
+.rtl-explorer-list::-webkit-scrollbar-track,
+.rtl-runner-viewport::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+:root[data-host="desktop"] ::-webkit-scrollbar-thumb,
+.rtl-viewport::-webkit-scrollbar-thumb,
+.rtl-cmd-dock-list::-webkit-scrollbar-thumb,
+.rtl-explorer-list::-webkit-scrollbar-thumb,
+.rtl-runner-viewport::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+:root[data-host="desktop"] ::-webkit-scrollbar-thumb:hover,
+.rtl-viewport::-webkit-scrollbar-thumb:hover,
+.rtl-cmd-dock-list::-webkit-scrollbar-thumb:hover,
+.rtl-explorer-list::-webkit-scrollbar-thumb:hover,
+.rtl-runner-viewport::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.3);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+:root[data-host="desktop"] ::-webkit-scrollbar-thumb:active,
+.rtl-viewport::-webkit-scrollbar-thumb:active,
+.rtl-cmd-dock-list::-webkit-scrollbar-thumb:active,
+.rtl-explorer-list::-webkit-scrollbar-thumb:active,
+.rtl-runner-viewport::-webkit-scrollbar-thumb:active {
+  background: rgba(96, 165, 250, 0.55);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+:root[data-host="desktop"] ::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Custom Frameless Titlebar (Desktop App) */
+:root[data-host="desktop"] .rtl-shell {
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+:root[data-host="desktop"] .rtl-shell.rtl-shell-maximized {
+  border: none;
+}
+
+.rtl-titlebar {
+  height: 34px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: linear-gradient(180deg, #16161b 0%, #131317 100%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.rtl-titlebar-drag {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  cursor: default;
+}
+
+.rtl-titlebar-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #60a5fa;
+  flex-shrink: 0;
+}
+
+.rtl-titlebar-brand {
+  font-size: 12px;
+  font-weight: 600;
+  color: #e4e4e7;
+  letter-spacing: 0.01em;
+  flex-shrink: 0;
+}
+
+.rtl-titlebar-sep {
+  color: rgba(255, 255, 255, 0.28);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.rtl-titlebar-sub {
+  font-size: 11.5px;
+  color: #9ca3af;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rtl-titlebar-controls {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  flex-shrink: 0;
+}
+
+.rtl-win-btn {
+  width: 46px;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: #d4d4d8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.rtl-win-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.rtl-win-btn-close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+
+/* Drag-and-Drop Overlay */
+.rtl-drop-overlay {
+  position: absolute;
+  inset: 8px;
+  z-index: 90;
+  border: 2px dashed rgba(96, 165, 250, 0.78);
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.68);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.rtl-drop-badge {
+  padding: 10px 18px;
+  border-radius: 8px;
+  background: rgba(24, 24, 30, 0.95);
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  color: #e4e4e7;
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
 }

@@ -22,9 +22,16 @@ describe('Windows PowerShell PTY + UTF-8 Persian smoke test', () => {
 
     let chain = Promise.resolve();
     let collected = '';
+    let exitRequested = false;
+    let exited = false;
 
     await new Promise<void>((resolve, reject) => {
+      let exitFallbackTimer: ReturnType<typeof setTimeout> | null = null;
       const timer = setTimeout(() => {
+        if (exitFallbackTimer) {
+          clearTimeout(exitFallbackTimer);
+          exitFallbackTimer = null;
+        }
         pty.kill();
         reject(new Error(`Timed out waiting for shell output. Collected:\n${collected}`));
       }, 15000);
@@ -33,28 +40,44 @@ describe('Windows PowerShell PTY + UTF-8 Persian smoke test', () => {
         chain = chain.then(async () => {
           const res = await engine.write(chunk);
           collected = res.viewportLines.map((l) => l.text).join('\n');
-          if (collected.includes('گزارش پروژه آماده است')) {
-            clearTimeout(timer);
+          if (collected.includes('گزارش پروژه آماده است') && !exitRequested) {
+            exitRequested = true;
             pty.write('exit\r');
-            resolve();
+            exitFallbackTimer = setTimeout(() => {
+              exitFallbackTimer = null;
+              clearTimeout(timer);
+              if (!exited) {
+                pty.kill();
+              }
+              resolve();
+            }, 2000);
           }
         });
       });
 
       pty.onExit(() => {
+        exited = true;
         clearTimeout(timer);
+        if (exitFallbackTimer) {
+          clearTimeout(exitFallbackTimer);
+          exitFallbackTimer = null;
+        }
         resolve();
       });
 
       // Emit a Persian UTF-8 string via PowerShell Write-Output
       setTimeout(() => {
-        pty.write('Write-Output "گزارش پروژه آماده است"\r');
+        if (!exitRequested && !exited) {
+          pty.write('Write-Output "گزارش پروژه آماده است"\r');
+        }
       }, 400);
     });
 
     await chain;
     expect(collected).toContain('گزارش پروژه آماده است');
-    pty.kill();
+    if (!exited) {
+      pty.kill();
+    }
     engine.dispose();
   }, 20000);
 });

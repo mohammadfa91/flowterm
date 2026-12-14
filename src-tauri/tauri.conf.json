@@ -16,7 +16,9 @@
         "height": 800,
         "minWidth": 720,
         "minHeight": 460,
-        "resizable": true
+        "resizable": true,
+        "decorations": false,
+        "dragDropEnabled": true
       }
     ],
     "security": {
@@ -29,6 +31,11 @@
     "resources": {
       "../node_modules/@lydell/node-pty-win32-x64/prebuilds/win32-x64/conpty/conpty.dll": "conpty.dll",
       "../node_modules/@lydell/node-pty-win32-x64/prebuilds/win32-x64/conpty/OpenConsole.exe": "OpenConsole.exe"
+    },
+    "windows": {
+      "nsis": {
+        "installerHooks": "windows/hooks.nsh"
+      }
     },
     "icon": [
       "icons/icon.ico",

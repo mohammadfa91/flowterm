@@ -19,6 +19,7 @@ use crate::shells::discover_shell_profiles;
 
 pub struct DesktopController {
     app: AppHandle,
+    initial_cwd: Option<String>,
     settings: Mutex<TerminalSettings>,
     sessions: Mutex<HashMap<String, Arc<TerminalSession>>>,
     session_order: Mutex<Vec<String>>,
@@ -28,7 +29,7 @@ pub struct DesktopController {
 }
 
 impl DesktopController {
-    pub fn new(app: AppHandle) -> Self {
+    pub fn new(app: AppHandle, initial_cwd: Option<String>) -> Self {
         let emit_app = app.clone();
         let runner_manager = RunnerManager::new(Arc::new(move |msg| {
             let _ = emit_app.emit("terminal-event", &msg);
@@ -36,6 +37,7 @@ impl DesktopController {
 
         Self {
             app,
+            initial_cwd,
             settings: Mutex::new(load_settings()),
             sessions: Mutex::new(HashMap::new()),
             session_order: Mutex::new(Vec::new()),
@@ -87,6 +89,11 @@ impl DesktopController {
     }
 
     fn default_cwd(&self) -> String {
+        if let Some(ref cwd) = self.initial_cwd {
+            if Path::new(cwd).is_dir() {
+                return cwd.clone();
+            }
+        }
         dirs::home_dir()
             .or_else(|| std::env::current_dir().ok())
             .map(|p| p.to_string_lossy().into_owned())

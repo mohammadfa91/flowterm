@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   CustomButtonMode,
   CustomCommandButton,
@@ -23,6 +25,10 @@ import {
   getContrastTextColor,
   sanitizeColor,
 } from '../shared/customButtons';
+import {
+  extractPathsFromUriList,
+  formatDroppedPaths,
+} from '../shared/dragDrop';
 import { ExplorerModal } from './ExplorerModal';
 import { mapKeyEventToPtySequence } from './keyMapper';
 import { RunnerBufferState, RunnerModal } from './RunnerModal';
@@ -134,6 +140,8 @@ export const App: React.FC = () => {
   } | null>(null);
   const [explorerListing, setExplorerListing] =
     useState<DirectoryListing | null>(null);
+  const [isWindowMaximized, setIsWindowMaximized] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const hiddenImeRef = useRef<HTMLTextAreaElement | null>(null);
@@ -143,6 +151,7 @@ export const App: React.FC = () => {
   const isComposingRef = useRef(false);
   const lastSentSizeRef = useRef<{ cols: number; rows: number } | null>(null);
   const scrollRafRef = useRef<number | null>(null);
+  const insertDroppedPathsRef = useRef<(paths: string[]) => void>(() => {});
 
   activeSessionRef.current = activeSessionId;
 
@@ -947,6 +956,123 @@ export const App: React.FC = () => {
     (s) => s.sessionId === activeSessionId
   );
 
+  const insertDroppedPaths = useCallback(
+    (paths: string[]) => {
+      const formatted = formatDroppedPaths(paths);
+      if (!formatted) {
+        return;
+      }
+
+      if (activeRunnerModalId) {
+        transport.postMessage({
+          type: 'runnerInput',
+          runnerId: activeRunnerModalId,
+          data: formatted,
+        });
+        return;
+      }
+
+      if (effectiveInputMode === 'composer') {
+        const ta = composerRef.current;
+        if (ta) {
+          const start = ta.selectionStart ?? ta.value.length;
+          const end = ta.selectionEnd ?? ta.value.length;
+          setComposerText((prev) => {
+            const s = Math.min(start, prev.length);
+            const e = Math.min(Math.max(end, s), prev.length);
+            return prev.slice(0, s) + formatted + prev.slice(e);
+          });
+          const nextCaret = start + formatted.length;
+          requestAnimationFrame(() => {
+            composerRef.current?.focus();
+            composerRef.current?.setSelectionRange(nextCaret, nextCaret);
+          });
+        } else {
+          setComposerText((prev) => prev + formatted);
+        }
+        return;
+      }
+
+      sendToPty(formatted);
+      hiddenImeRef.current?.focus();
+    },
+    [activeRunnerModalId, effectiveInputMode, sendToPty]
+  );
+
+  insertDroppedPathsRef.current = insertDroppedPaths;
+
+  // Desktop window state + native file/folder drag-and-drop bridge
+  useEffect(() => {
+    if (transport.hostKind !== 'desktop') {
+      return;
+    }
+
+    let cancelled = false;
+    let unlistenResize: (() => void) | null = null;
+    let unlistenDrop: (() => void) | null = null;
+
+    const appWindow = getCurrentWindow();
+    void appWindow
+      .isMaximized()
+      .then((max) => {
+        if (!cancelled) {
+          setIsWindowMaximized(max);
+        }
+      })
+      .catch(() => {});
+
+    void appWindow
+      .onResized(() => {
+        void appWindow
+          .isMaximized()
+          .then((max) => {
+            if (!cancelled) {
+              setIsWindowMaximized(max);
+            }
+          })
+          .catch(() => {});
+      })
+      .then((fn) => {
+        if (cancelled) {
+          fn();
+        } else {
+          unlistenResize = fn;
+        }
+      })
+      .catch(() => {});
+
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        if (cancelled) {
+          return;
+        }
+        if (event.payload.type === 'enter' || event.payload.type === 'over') {
+          setIsDragOver(true);
+        } else if (event.payload.type === 'leave') {
+          setIsDragOver(false);
+        } else if (event.payload.type === 'drop') {
+          setIsDragOver(false);
+          insertDroppedPathsRef.current(event.payload.paths);
+        }
+      })
+      .then((fn) => {
+        if (cancelled) {
+          void fn();
+        } else {
+          unlistenDrop = () => {
+            void fn();
+          };
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      unlistenResize?.();
+      unlistenDrop?.();
+    };
+  }, []);
+
   // Sync browser/WebView document title in desktop mode
   useEffect(() => {
     if (transport.hostKind !== 'desktop') {
@@ -985,7 +1111,11 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className="rtl-shell"
+      className={`rtl-shell ${
+        transport.hostKind === 'desktop' && isWindowMaximized
+          ? 'rtl-shell-maximized'
+          : ''
+      }`}
       onKeyDownCapture={handleShellKeyDownCapture}
       onFocus={() => transport.postMessage({ type: 'setFocusContext', focused: true })}
       onBlur={(e) => {
@@ -994,7 +1124,169 @@ export const App: React.FC = () => {
           setContextMenu(null);
         }
       }}
+      onDragOver={(e) => {
+        if (transport.hostKind !== 'vscode') {
+          return;
+        }
+        e.preventDefault();
+        setIsDragOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (transport.hostKind !== 'vscode') {
+          return;
+        }
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setIsDragOver(false);
+        }
+      }}
+      onDrop={(e) => {
+        if (transport.hostKind !== 'vscode') {
+          return;
+        }
+        e.preventDefault();
+        setIsDragOver(false);
+        const dt = e.dataTransfer;
+        const paths: string[] = [];
+        if (dt.files && dt.files.length > 0) {
+          for (let i = 0; i < dt.files.length; i++) {
+            const f = dt.files[i] as File & { path?: string };
+            if (f.path) {
+              paths.push(f.path);
+            }
+          }
+        }
+        if (paths.length === 0) {
+          const uriData =
+            dt.getData('application/vnd.code.uri-list') ||
+            dt.getData('text/uri-list');
+          if (uriData) {
+            paths.push(...extractPathsFromUriList(uriData));
+          }
+        }
+        if (paths.length > 0) {
+          insertDroppedPaths(paths);
+        }
+      }}
     >
+      {/* Custom Frameless Titlebar (Desktop Mode) */}
+      {transport.hostKind === 'desktop' && (
+        <div className="rtl-titlebar">
+          <div
+            className="rtl-titlebar-drag"
+            data-tauri-drag-region
+            onMouseDown={(e) => {
+              if (e.button === 0 && e.detail === 1) {
+                void getCurrentWindow().startDragging().catch(() => {});
+              }
+            }}
+            onDoubleClick={() => {
+              void getCurrentWindow().toggleMaximize().catch(() => {});
+            }}
+          >
+            <span className="rtl-titlebar-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                <rect
+                  x="1.5"
+                  y="2.5"
+                  width="13"
+                  height="11"
+                  rx="2.2"
+                  stroke="currentColor"
+                  strokeWidth="1.4"
+                />
+                <path
+                  d="M11 6.2L8.4 8.2L11 10.2M5 10.2H7.6"
+                  stroke="currentColor"
+                  strokeWidth="1.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </span>
+            <span className="rtl-titlebar-brand">RTL Terminal</span>
+            {activeSessionMeta?.title && (
+              <>
+                <span className="rtl-titlebar-sep">—</span>
+                <span className="rtl-titlebar-sub">
+                  {activeSessionMeta.title}
+                </span>
+              </>
+            )}
+          </div>
+          <div className="rtl-titlebar-controls">
+            <button
+              type="button"
+              className="rtl-win-btn"
+              title="Minimize"
+              aria-label="Minimize"
+              onClick={() => {
+                void getCurrentWindow().minimize().catch(() => {});
+              }}
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10">
+                <path d="M1 5h8" stroke="currentColor" strokeWidth="1.1" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="rtl-win-btn"
+              title={isWindowMaximized ? 'Restore' : 'Maximize'}
+              aria-label={isWindowMaximized ? 'Restore' : 'Maximize'}
+              onClick={() => {
+                void getCurrentWindow().toggleMaximize().catch(() => {});
+              }}
+            >
+              {isWindowMaximized ? (
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+                  <rect
+                    x="1.5"
+                    y="3"
+                    width="5.5"
+                    height="5.5"
+                    stroke="currentColor"
+                    strokeWidth="1.1"
+                  />
+                  <path
+                    d="M3.2 3V1.5H8.5V6.8H7"
+                    stroke="currentColor"
+                    strokeWidth="1.1"
+                  />
+                </svg>
+              ) : (
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+                  <rect
+                    x="1.5"
+                    y="1.5"
+                    width="7"
+                    height="7"
+                    stroke="currentColor"
+                    strokeWidth="1.1"
+                  />
+                </svg>
+              )}
+            </button>
+            <button
+              type="button"
+              className="rtl-win-btn rtl-win-btn-close"
+              title="Close"
+              aria-label="Close"
+              onClick={() => {
+                void getCurrentWindow().close().catch(() => {});
+              }}
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10">
+                <path
+                  d="M1.5 1.5L8.5 8.5M8.5 1.5L1.5 8.5"
+                  stroke="currentColor"
+                  strokeWidth="1.2"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Top Toolbar */}
       <div className="rtl-toolbar">
         <div className="rtl-tabs-area">
@@ -2217,6 +2509,14 @@ export const App: React.FC = () => {
           <span>{allLines.length} lines</span>
         </div>
       </div>
+
+      {isDragOver && (
+        <div className="rtl-drop-overlay" aria-hidden="true">
+          <div className="rtl-drop-badge">
+            Drop file or folder to insert quoted path
+          </div>
+        </div>
+      )}
     </div>
   );
 };

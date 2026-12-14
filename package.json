@@ -5,6 +5,10 @@
   "version": "0.1.0",
   "publisher": "rtl-terminal-dev",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mohammadfa91/rtl-terminal.git"
+  },
   "engines": {
     "vscode": "^1.90.0"
   },
