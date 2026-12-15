@@ -196,7 +196,7 @@
         },
         "rtlTerminal.monoFontFamily": {
           "type": "string",
-          "default": "'Cascadia Code', 'JetBrains Mono', Consolas, 'Courier New', monospace",
+          "default": "'Bahnschrift Light Condensed', 'Cascadia Code', 'JetBrains Mono', Consolas, monospace",
           "description": "Monospace font family used for code blocks, tables, paths, and alternate-screen TUIs."
         },
         "rtlTerminal.fontSize": {
@@ -208,7 +208,7 @@
         },
         "rtlTerminal.lineHeight": {
           "type": "number",
-          "default": 1.3,
+          "default": 1.1,
           "minimum": 1,
           "maximum": 2.5,
           "description": "Line height multiplier for terminal paragraphs."

@@ -132,9 +132,10 @@ describe('customButtons helpers', () => {
     ).toBe('echo 1\recho 2');
   });
 
-  it('provides 15 unique dark theme color presets without gray or yellow', () => {
-    expect(BUTTON_COLOR_PRESETS).toHaveLength(15);
-    expect(new Set(BUTTON_COLOR_PRESETS).size).toBe(15);
+  it('provides 16 unique dark theme color presets including dark yellow without gray or bright yellow', () => {
+    expect(BUTTON_COLOR_PRESETS).toHaveLength(16);
+    expect(new Set(BUTTON_COLOR_PRESETS).size).toBe(16);
+    expect(BUTTON_COLOR_PRESETS).toContain('#a16207');
     for (const hex of BUTTON_COLOR_PRESETS) {
       expect(getContrastTextColor(hex)).toBe('#ffffff');
       const r = parseInt(hex.slice(1, 3), 16);

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { DirectoryListing } from '../shared/protocol';
+import { getTerminalTransport } from './transport';
 
 interface ExplorerModalProps {
   listing: DirectoryListing;
@@ -68,7 +69,7 @@ export const ExplorerModal: React.FC<ExplorerModalProps> = ({
   }, [listing.entries, filterText]);
 
   const handleCopy = (fullPath: string) => {
-    void navigator.clipboard?.writeText(fullPath);
+    void getTerminalTransport().writeClipboard(fullPath);
     setCopiedPath(fullPath);
     setTimeout(() => {
       setCopiedPath((prev) => (prev === fullPath ? null : prev));

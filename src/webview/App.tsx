@@ -52,6 +52,7 @@ interface SessionViewState {
 }
 
 const RECOMMENDED_CODE_FONTS = [
+  'Bahnschrift Light Condensed',
   'Cascadia Code',
   'Cascadia Mono',
   'JetBrains Mono',
@@ -71,9 +72,9 @@ const DEFAULT_SETTINGS: TerminalSettings = {
   defaultDirection: 'auto',
   defaultInputMode: 'direct',
   persianFontFamily: "'Vazir', 'Vazirmatn', 'Vazirmatn Embedded', Tahoma, sans-serif",
-  monoFontFamily: "'Cascadia Code', 'JetBrains Mono', Consolas, 'Courier New', monospace",
+  monoFontFamily: "'Bahnschrift Light Condensed', 'Cascadia Code', 'JetBrains Mono', Consolas, monospace",
   fontSize: 14,
-  lineHeight: 1.3,
+  lineHeight: 1.1,
   forceUtf8OnWindows: true,
   bidiIsolateTokens: true,
   scrollbackLines: 5000,
@@ -133,11 +134,6 @@ export const App: React.FC = () => {
   const [isAutoScroll, setIsAutoScroll] = useState(true);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(600);
-  const [contextMenu, setContextMenu] = useState<{
-    x: number;
-    y: number;
-    selection: string;
-  } | null>(null);
   const [explorerListing, setExplorerListing] =
     useState<DirectoryListing | null>(null);
   const [isWindowMaximized, setIsWindowMaximized] = useState(false);
@@ -194,25 +190,6 @@ export const App: React.FC = () => {
       )
       .join('\n');
   }, [settings]);
-
-  // Close context menu on global click or Escape
-  useEffect(() => {
-    if (!contextMenu) {
-      return;
-    }
-    const close = () => setContextMenu(null);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setContextMenu(null);
-      }
-    };
-    window.addEventListener('click', close);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('click', close);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [contextMenu]);
 
   // Extension host message bridge
   useEffect(() => {
@@ -435,7 +412,7 @@ export const App: React.FC = () => {
       const charWidth = Math.max(7, settings.fontSize * 0.6);
       const rowHeight = Math.max(
         14,
-        Math.ceil(settings.fontSize * Math.max(1.15, settings.lineHeight))
+        Math.ceil(settings.fontSize * Math.max(1.05, settings.lineHeight))
       );
       const cols = Math.floor(width / charWidth);
       const rows = Math.floor(height / rowHeight);
@@ -598,7 +575,7 @@ export const App: React.FC = () => {
         const sel = window.getSelection()?.toString() || '';
         if (sel.length > 0) {
           e.preventDefault();
-          void navigator.clipboard?.writeText(sel);
+          void transport.writeClipboard(sel);
           return;
         }
         e.preventDefault();
@@ -786,7 +763,7 @@ export const App: React.FC = () => {
       const sel = window.getSelection()?.toString() || '';
       if (sel.length > 0) {
         e.preventDefault();
-        void navigator.clipboard?.writeText(sel);
+        void transport.writeClipboard(sel);
         return;
       }
       e.preventDefault();
@@ -799,7 +776,7 @@ export const App: React.FC = () => {
       const sel = window.getSelection()?.toString() || '';
       if (sel.length > 0) {
         e.preventDefault();
-        void navigator.clipboard?.writeText(sel);
+        void transport.writeClipboard(sel);
       }
       return;
     }
@@ -935,17 +912,40 @@ export const App: React.FC = () => {
 
   const handleContextPaste = async () => {
     try {
-      const text = await navigator.clipboard?.readText();
+      const text = await transport.readClipboard();
       if (!text) {
         return;
       }
       if (effectiveInputMode === 'composer') {
-        setComposerText((prev) => prev + text);
-        composerRef.current?.focus();
-      } else if (text.includes('\n')) {
-        sendToPty(`\x1b[200~${text}\x1b[201~`);
+        const ta = composerRef.current;
+        if (ta) {
+          const start = ta.selectionStart ?? ta.value.length;
+          const end = ta.selectionEnd ?? ta.value.length;
+          setComposerText((prev) => {
+            const s = Math.min(start, prev.length);
+            const e = Math.min(Math.max(end, s), prev.length);
+            return prev.slice(0, s) + text + prev.slice(e);
+          });
+          const nextCaret = start + text.length;
+          requestAnimationFrame(() => {
+            composerRef.current?.focus();
+            composerRef.current?.setSelectionRange(nextCaret, nextCaret);
+          });
+        } else {
+          setComposerText((prev) => prev + text);
+          composerRef.current?.focus();
+        }
       } else {
-        sendToPty(text);
+        if (text.includes('\n')) {
+          if (activeBuffer?.bracketedPasteMode) {
+            sendToPty(`\x1b[200~${text}\x1b[201~`);
+          } else {
+            sendToPty(text.replace(/\r?\n/g, '\r'));
+          }
+        } else {
+          sendToPty(text);
+        }
+        hiddenImeRef.current?.focus();
       }
     } catch {
       // Clipboard read permission unavailable
@@ -1121,7 +1121,6 @@ export const App: React.FC = () => {
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
           transport.postMessage({ type: 'setFocusContext', focused: false });
-          setContextMenu(null);
         }
       }}
       onDragOver={(e) => {
@@ -1694,12 +1693,15 @@ export const App: React.FC = () => {
           onScroll={handleViewportScroll}
           onContextMenu={(e) => {
             e.preventDefault();
-            const selection = window.getSelection()?.toString() || '';
-            const menuWidth = 200;
-            const menuHeight = 250;
-            const x = Math.min(e.clientX, window.innerWidth - menuWidth);
-            const y = Math.min(e.clientY, window.innerHeight - menuHeight);
-            setContextMenu({ x: Math.max(4, x), y: Math.max(4, y), selection });
+            const sel = window.getSelection();
+            const selected = sel?.toString() || '';
+            if (selected.length > 0) {
+              void transport.writeClipboard(selected);
+              sel?.removeAllRanges();
+              focusTerminalInput();
+            } else {
+              void handleContextPaste();
+            }
           }}
         >
           {virtualRange.topSpacerPx > 0 && (
@@ -2256,109 +2258,6 @@ export const App: React.FC = () => {
           </div>
         </aside>
       </div>
-
-      {/* Right-click Context Menu */}
-      {contextMenu && (
-        <div
-          className="rtl-context-menu"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <button
-            type="button"
-            className="rtl-context-item"
-            disabled={!contextMenu.selection}
-            onClick={() => {
-              if (contextMenu.selection) {
-                void navigator.clipboard?.writeText(contextMenu.selection);
-              }
-              setContextMenu(null);
-            }}
-          >
-            <span>Copy</span>
-            <span className="rtl-context-shortcut">Ctrl+C</span>
-          </button>
-          <button
-            type="button"
-            className="rtl-context-item"
-            onClick={() => {
-              setContextMenu(null);
-              void handleContextPaste();
-            }}
-          >
-            <span>Paste</span>
-            <span className="rtl-context-shortcut">Ctrl+V</span>
-          </button>
-          <button
-            type="button"
-            className="rtl-context-item"
-            disabled={!contextMenu.selection}
-            onClick={() => {
-              setSearchQuery(contextMenu.selection);
-              setShowSearch(true);
-              setActiveMatchIdx(0);
-              setContextMenu(null);
-              setTimeout(() => searchInputRef.current?.focus(), 10);
-            }}
-          >
-            <span>Find Selected</span>
-            <span className="rtl-context-shortcut">Ctrl+F</span>
-          </button>
-          <div className="rtl-context-sep" />
-          <button
-            type="button"
-            className="rtl-context-item"
-            onClick={() => {
-              setDirectionMode((d) => cycleDirection(d));
-              setContextMenu(null);
-            }}
-          >
-            <span>Cycle Direction ({directionMode.toUpperCase()})</span>
-            <span className="rtl-context-shortcut">Ctrl+Shift+D</span>
-          </button>
-          <button
-            type="button"
-            className="rtl-context-item"
-            onClick={() => {
-              setInputMode((m) => (m === 'direct' ? 'composer' : 'direct'));
-              setContextMenu(null);
-            }}
-          >
-            <span>
-              Switch to {effectiveInputMode === 'direct' ? 'Composer' : 'Direct PTY'}
-            </span>
-            <span className="rtl-context-shortcut">Ctrl+Shift+I</span>
-          </button>
-          <div className="rtl-context-sep" />
-          <button
-            type="button"
-            className="rtl-context-item"
-            onClick={() => {
-              if (activeSessionId) {
-                transport.postMessage({ type: 'clear', sessionId: activeSessionId });
-              }
-              setContextMenu(null);
-            }}
-          >
-            <span>Clear Terminal</span>
-          </button>
-          {activeSessionId && (
-            <button
-              type="button"
-              className="rtl-context-item"
-              onClick={() => {
-                transport.postMessage({
-                  type: 'restartSession',
-                  sessionId: activeSessionId,
-                });
-                setContextMenu(null);
-              }}
-            >
-              <span>Restart Shell</span>
-            </button>
-          )}
-        </div>
-      )}
 
       {/* In-Terminal Folder & File Explorer Popup */}
       {explorerListing && (

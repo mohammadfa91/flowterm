@@ -12,10 +12,10 @@ pub fn default_settings() -> TerminalSettings {
         default_input_mode: InputMode::Direct,
         persian_font_family: "'Vazir', 'Vazirmatn', 'Vazirmatn Embedded', Tahoma, sans-serif"
             .to_string(),
-        mono_font_family: "'Cascadia Code', 'JetBrains Mono', Consolas, 'Courier New', monospace"
+        mono_font_family: "'Bahnschrift Light Condensed', 'Cascadia Code', 'JetBrains Mono', Consolas, monospace"
             .to_string(),
         font_size: 14.0,
-        line_height: 1.3,
+        line_height: 1.1,
         force_utf8_on_windows: true,
         bidi_isolate_tokens: true,
         scrollback_lines: 5000,

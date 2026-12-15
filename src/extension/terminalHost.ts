@@ -50,10 +50,10 @@ export function readTerminalSettings(): TerminalSettings {
     ),
     monoFontFamily: cfg.get<string>(
       'monoFontFamily',
-      "'Cascadia Code', 'JetBrains Mono', Consolas, 'Courier New', monospace"
+      "'Bahnschrift Light Condensed', 'Cascadia Code', 'JetBrains Mono', Consolas, monospace"
     ),
     fontSize: cfg.get<number>('fontSize', 14),
-    lineHeight: cfg.get<number>('lineHeight', 1.3),
+    lineHeight: cfg.get<number>('lineHeight', 1.1),
     forceUtf8OnWindows: cfg.get<boolean>('forceUtf8OnWindows', true),
     bidiIsolateTokens: cfg.get<boolean>('bidiIsolateTokens', true),
     scrollbackLines: cfg.get<number>('scrollbackLines', 5000),

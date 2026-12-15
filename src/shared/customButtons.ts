@@ -18,6 +18,7 @@ export const BUTTON_COLOR_PRESETS = [
   '#9d174d',
   '#9f1239',
   '#9a3412',
+  '#a16207',
 ];
 
 const HEX_3_RE = /^#([0-9a-fA-F]{3})$/;
@@ -169,7 +170,7 @@ export function buildFontStack(
     return `${quoted}, 'Vazirmatn', Tahoma, sans-serif`;
   }
   if (!clean) {
-    return "'Cascadia Code', 'JetBrains Mono', Consolas, 'Courier New', monospace";
+    return "'Bahnschrift Light Condensed', 'Cascadia Code', 'JetBrains Mono', Consolas, monospace";
   }
   return `${quoted}, 'Cascadia Code', 'JetBrains Mono', Consolas, monospace`;
 }

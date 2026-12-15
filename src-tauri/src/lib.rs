@@ -1,4 +1,5 @@
 mod buffer;
+mod clipboard;
 mod config;
 mod controller;
 mod explorer;
@@ -93,6 +94,16 @@ async fn terminal_message(
     Ok(())
 }
 
+#[tauri::command]
+fn read_clipboard_text() -> Result<String, String> {
+    clipboard::read_text()
+}
+
+#[tauri::command]
+fn write_clipboard_text(text: String) -> Result<(), String> {
+    clipboard::write_text(&text)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let initial_cwd = parse_initial_cwd_from_args(std::env::args());
@@ -102,7 +113,11 @@ pub fn run() {
             controller: OnceLock::new(),
             initial_cwd,
         })
-        .invoke_handler(tauri::generate_handler![terminal_message])
+        .invoke_handler(tauri::generate_handler![
+            terminal_message,
+            read_clipboard_text,
+            write_clipboard_text
+        ])
         .build(tauri::generate_context!())
         .expect("error while building RTL Terminal desktop application");
 

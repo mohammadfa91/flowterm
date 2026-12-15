@@ -7,6 +7,7 @@ import {
   RunnerStateSummary,
 } from '../shared/protocol';
 import { TerminalLineView } from './TerminalLineView';
+import { getTerminalTransport } from './transport';
 
 export interface RunnerBufferState {
   committedLines: RenderedLine[];
@@ -111,7 +112,7 @@ export const RunnerModal: React.FC<RunnerModalProps> = ({
 
   const handleCopyLogs = () => {
     const text = allLines.map((l) => l.text).join('\n');
-    void navigator.clipboard?.writeText(text);
+    void getTerminalTransport().writeClipboard(text);
     setCopiedLogs(true);
     setTimeout(() => setCopiedLogs(false), 1200);
   };
@@ -263,6 +264,26 @@ export const RunnerModal: React.FC<RunnerModalProps> = ({
         <div
           ref={viewportRef}
           className="rtl-runner-viewport"
+          onContextMenu={(e) => {
+            e.preventDefault();
+            const sel = window.getSelection();
+            const selected = sel?.toString() || '';
+            if (selected.length > 0) {
+              void getTerminalTransport().writeClipboard(selected);
+              sel?.removeAllRanges();
+            } else {
+              void getTerminalTransport()
+                .readClipboard()
+                .then((text) => {
+                  if (!text) return;
+                  if (isActive) {
+                    onSendInput(text.replace(/\r?\n/g, '\r'));
+                  } else {
+                    setInputText((prev) => prev + text);
+                  }
+                });
+            }
+          }}
           onScroll={() => {
             const el = viewportRef.current;
             if (!el) return;

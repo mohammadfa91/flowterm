@@ -8,6 +8,16 @@ export interface ITerminalTransport {
   readonly hostKind: HostKind;
   postMessage(msg: WebviewToExtMessage): void;
   onMessage(listener: (msg: ExtToWebviewMessage) => void): () => void;
+  readClipboard(): Promise<string>;
+  writeClipboard(text: string): Promise<void>;
+}
+
+function fallbackCopyExecCommand(): void {
+  try {
+    document.execCommand('copy');
+  } catch {
+    // Ignore
+  }
 }
 
 interface VsCodeApi {
@@ -39,6 +49,24 @@ export function getTerminalTransport(): ITerminalTransport {
         };
         window.addEventListener('message', handler);
         return () => window.removeEventListener('message', handler);
+      },
+      async readClipboard() {
+        try {
+          return (await navigator.clipboard?.readText()) ?? '';
+        } catch {
+          return '';
+        }
+      },
+      async writeClipboard(text) {
+        if (navigator.clipboard?.writeText) {
+          try {
+            await navigator.clipboard.writeText(text);
+            return;
+          } catch {
+            // Fall through to execCommand fallback
+          }
+        }
+        fallbackCopyExecCommand();
       },
     };
     return cachedTransport;
@@ -83,6 +111,22 @@ export function getTerminalTransport(): ITerminalTransport {
       return () => {
         listeners.delete(listener);
       };
+    },
+    async readClipboard() {
+      // Never fall back to navigator.clipboard.readText() on Desktop:
+      // calling it from http://tauri.localhost triggers the WebView2 permission popup.
+      try {
+        return await invoke<string>('read_clipboard_text');
+      } catch {
+        return '';
+      }
+    },
+    async writeClipboard(text) {
+      try {
+        await invoke<void>('write_clipboard_text', { text });
+      } catch {
+        fallbackCopyExecCommand();
+      }
     },
   };
   return cachedTransport;
