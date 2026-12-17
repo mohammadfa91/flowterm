@@ -1,6 +1,7 @@
 export type DirectionMode = 'auto' | 'rtl' | 'ltr';
 export type ResolvedDirection = 'rtl' | 'ltr';
 export type InputMode = 'direct' | 'composer';
+export type HostSurfaceKind = 'editor' | 'panel' | 'desktop';
 
 export type ShellProfileId =
   | 'auto'
@@ -38,6 +39,23 @@ export interface CustomCommandButton {
 }
 
 export type RunnerStatus = 'idle' | 'running' | 'stopping' | 'exited';
+export type ToastLevel = 'info' | 'success' | 'warning' | 'error';
+
+export interface AppAutoProfile {
+  id: string;
+  name: string;
+  enabled?: boolean;
+  matchProcess: string;
+  matchCwd?: string;
+  direction?: DirectionMode;
+  inputMode?: InputMode;
+  bidiIsolateTokens?: boolean;
+  persianFontFamily?: string;
+  monoFontFamily?: string;
+  fontSize?: number;
+  lineHeight?: number;
+  visibleButtonIds?: string[];
+}
 
 export interface RunnerStateSummary {
   runnerId: string;
@@ -93,6 +111,8 @@ export interface SessionMeta {
   title: string;
   shellLabel: string;
   profileId: ShellProfileId;
+  activeProcess?: string;
+  cwd?: string;
   exited?: boolean;
   exitCode?: number;
 }
@@ -101,6 +121,8 @@ export interface TerminalSnapshot {
   sessionId: string;
   title: string;
   shellLabel: string;
+  activeProcess?: string;
+  cwd?: string;
   isAlternateScreen: boolean;
   cols: number;
   rows: number;
@@ -124,7 +146,10 @@ export interface TerminalSettings {
   forceUtf8OnWindows: boolean;
   bidiIsolateTokens: boolean;
   scrollbackLines: number;
+  toastOnLongCommandSec?: number;
+  toastOnRunnerEvents?: boolean;
   customButtons: CustomCommandButton[];
+  appProfiles?: AppAutoProfile[];
 }
 
 export type WebviewToExtMessage =
@@ -140,6 +165,13 @@ export type WebviewToExtMessage =
   | { type: 'updateSetting'; key: keyof TerminalSettings; value: unknown }
   | { type: 'setFocusContext'; focused: boolean }
   | { type: 'openInEditor' }
+  | {
+      type: 'moveSessionSurface';
+      sessionId: string;
+      sessionIds?: string[];
+      target: 'editor' | 'panel';
+    }
+  | { type: 'copyToClipboard'; text: string }
   | { type: 'restartSession'; sessionId: string }
   | { type: 'browseDirectory'; path?: string }
   | { type: 'openTerminalInDir'; path: string }
@@ -155,6 +187,7 @@ export type WebviewToExtMessage =
 export type ExtToWebviewMessage =
   | {
       type: 'init';
+      surfaceKind?: HostSurfaceKind;
       settings: TerminalSettings;
       profiles: ShellProfileInfo[];
       sessions: SessionMeta[];
@@ -162,6 +195,7 @@ export type ExtToWebviewMessage =
     }
   | {
       type: 'sessionsChanged';
+      surfaceKind?: HostSurfaceKind;
       sessions: SessionMeta[];
       activeSessionId: string | null;
     }
@@ -204,6 +238,22 @@ export type ExtToWebviewMessage =
       sessionId: string;
       title: string;
       cwd?: string;
+      activeProcess?: string;
+    }
+  | {
+      type: 'commandCompleted';
+      sessionId: string;
+      command: string;
+      durationMs: number;
+      title: string;
+    }
+  | {
+      type: 'toastNotification';
+      level: ToastLevel;
+      title: string;
+      body: string;
+      url?: string;
+      sessionId?: string;
     }
   | {
       type: 'settingsUpdated';

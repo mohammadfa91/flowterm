@@ -1,10 +1,94 @@
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   DirectoryListing,
   ExplorerEntry,
   ShellProfileId,
 } from '../shared/protocol';
+
+let cachedWinDocumentsDir: string | undefined;
+
+function getWindowsDocumentsDir(homeDir: string): string {
+  if (cachedWinDocumentsDir) {
+    return cachedWinDocumentsDir;
+  }
+  try {
+    const out = execFileSync(
+      'reg.exe',
+      [
+        'query',
+        'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders',
+        '/v',
+        'Personal',
+      ],
+      { encoding: 'utf8', windowsHide: true, timeout: 1500 }
+    );
+    const match = /Personal\s+REG_(?:EXPAND_)?SZ\s+(.+)/i.exec(out);
+    if (match) {
+      const raw = match[1].trim().replace(/%USERPROFILE%/gi, homeDir);
+      if (raw) {
+        cachedWinDocumentsDir = path.normalize(raw);
+        return cachedWinDocumentsDir;
+      }
+    }
+  } catch {
+    // Fallback below
+  }
+  cachedWinDocumentsDir = path.join(homeDir, 'Documents');
+  return cachedWinDocumentsDir;
+}
+
+export function resolveTildeBaseDir(
+  _platform: NodeJS.Platform = process.platform,
+  homeDir: string = os.homedir(),
+  _windowsDocumentsDir?: string
+): string {
+  return homeDir;
+}
+
+/**
+ * Expands a leading `~`, `~/...`, or `~\...` to the user's Home directory
+ * (`%USERPROFILE%` on Windows, `$HOME` on Linux/macOS). On Windows, if a
+ * subpath does not exist under `%USERPROFILE%` but does exist under the user's
+ * Documents folder, falls back to the Documents folder target cleanly.
+ */
+export function expandTildePath(
+  inputPath: string,
+  options?: {
+    platform?: NodeJS.Platform;
+    homeDir?: string;
+    windowsDocumentsDir?: string;
+  }
+): string {
+  const trimmed = inputPath.trim();
+  if (!trimmed) {
+    return inputPath;
+  }
+  const platform = options?.platform ?? process.platform;
+  const homeDir = options?.homeDir ?? os.homedir();
+
+  if (trimmed === '~' || trimmed === '~/' || trimmed === '~\\') {
+    return homeDir;
+  }
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    const rest = trimmed.slice(2).replace(/^[\\/]+/, '');
+    const segments = rest ? rest.split(/[\\/]+/).filter(Boolean) : [];
+    const homeCandidate =
+      segments.length > 0 ? path.join(homeDir, ...segments) : homeDir;
+    if (platform === 'win32' && segments.length > 0 && !fs.existsSync(homeCandidate)) {
+      const docsDir =
+        options?.windowsDocumentsDir ?? getWindowsDocumentsDir(homeDir);
+      const docsCandidate = path.join(docsDir, ...segments);
+      if (fs.existsSync(docsCandidate)) {
+        return docsCandidate;
+      }
+    }
+    return homeCandidate;
+  }
+  return inputPath;
+}
 
 const EXTERNAL_APP_EXTENSIONS = new Set([
   '.docx',
@@ -42,18 +126,19 @@ export function formatShellCdCommand(
   profileId: ShellProfileId,
   platform: NodeJS.Platform = process.platform
 ): string {
+  const expanded = expandTildePath(dirPath, { platform });
   if (
     profileId === 'pwsh' ||
     profileId === 'powershell' ||
     (profileId === 'auto' && platform === 'win32')
   ) {
-    const escaped = dirPath.replace(/'/g, "''");
+    const escaped = expanded.replace(/'/g, "''");
     return `Set-Location -LiteralPath '${escaped}'\r`;
   }
   if (profileId === 'cmd') {
-    return `cd /d "${dirPath}"\r`;
+    return `cd /d "${expanded}"\r`;
   }
-  const escaped = dirPath.replace(/'/g, "'\\''");
+  const escaped = expanded.replace(/'/g, "'\\''");
   return `cd '${escaped}'\r`;
 }
 
@@ -82,7 +167,7 @@ export function buildBreadcrumbs(
 }
 
 export async function listDirectory(dirPath: string): Promise<DirectoryListing> {
-  const resolved = path.resolve(dirPath);
+  const resolved = path.resolve(expandTildePath(dirPath));
   const parsed = path.parse(resolved);
   const parent = path.dirname(resolved);
   const parentPath =

@@ -68,6 +68,7 @@ export class TerminalSession {
   private readonly hasCustomTitle: boolean;
   private oscProcessName: string | null = null;
   private submittedCommand: string | null = null;
+  private activeCommandStarted: { command: string; startedAt: number } | null = null;
   private atShellPrompt = true;
   private lastIsAlternateScreen = false;
   private inputLineBuffer = '';
@@ -122,6 +123,7 @@ export class TerminalSession {
       this.oscProcessName = normalized;
       if (normalized.toLowerCase() === this.defaultShellName.toLowerCase()) {
         this.submittedCommand = null;
+        this.emitCompletedCommandIfAny();
       }
       this.refreshTitle();
     });
@@ -205,12 +207,26 @@ export class TerminalSession {
     });
   }
 
+  public getActiveProcessName(): string {
+    if (this.hasCustomTitle) {
+      return this.title;
+    }
+    const oscIsShell =
+      this.oscProcessName !== null &&
+      this.oscProcessName.toLowerCase() === this.defaultShellName.toLowerCase();
+    return this.oscProcessName && !oscIsShell
+      ? this.oscProcessName
+      : this.submittedCommand || this.oscProcessName || this.defaultShellName;
+  }
+
   public getMeta(): SessionMeta {
     return {
       sessionId: this.sessionId,
       title: this.title,
       shellLabel: this.shellLabel,
       profileId: this.profileId,
+      activeProcess: this.getActiveProcessName(),
+      cwd: this.currentCwd,
       exited: this.exited,
       exitCode: this.exitCode,
     };
@@ -222,6 +238,8 @@ export class TerminalSession {
       sessionId: this.sessionId,
       title: this.title,
       shellLabel: this.shellLabel,
+      activeProcess: this.getActiveProcessName(),
+      cwd: this.currentCwd,
       isAlternateScreen: snap.isAlternateScreen,
       cols: snap.cols,
       rows: snap.rows,
@@ -344,6 +362,7 @@ export class TerminalSession {
           this.currentCwd = promptCwd;
           this.atShellPrompt = true;
           this.submittedCommand = null;
+          this.emitCompletedCommandIfAny();
           if (
             cursorText.trim().endsWith('>') &&
             this.oscProcessName &&
@@ -469,6 +488,7 @@ export class TerminalSession {
           const cmd = extractSubmittedCommandName(this.inputLineBuffer);
           if (cmd) {
             this.submittedCommand = cmd;
+            this.activeCommandStarted = { command: cmd, startedAt: Date.now() };
             this.atShellPrompt = false;
             this.refreshTitle();
           }
@@ -484,17 +504,26 @@ export class TerminalSession {
     }
   }
 
+  private emitCompletedCommandIfAny(): void {
+    const pending = this.activeCommandStarted;
+    if (!pending) {
+      return;
+    }
+    this.activeCommandStarted = null;
+    this.broadcast({
+      type: 'commandCompleted',
+      sessionId: this.sessionId,
+      command: pending.command,
+      durationMs: Math.max(0, Date.now() - pending.startedAt),
+      title: this.title,
+    });
+  }
+
   private refreshTitle(): void {
     if (this.hasCustomTitle) {
       return;
     }
-    const oscIsShell =
-      this.oscProcessName !== null &&
-      this.oscProcessName.toLowerCase() === this.defaultShellName.toLowerCase();
-    const activeProc =
-      this.oscProcessName && !oscIsShell
-        ? this.oscProcessName
-        : this.submittedCommand || this.oscProcessName || this.defaultShellName;
+    const activeProc = this.getActiveProcessName();
 
     const nextTitle = formatTabTitle(activeProc, this.currentCwd);
     if (nextTitle !== this.title) {
@@ -504,6 +533,7 @@ export class TerminalSession {
         sessionId: this.sessionId,
         title: nextTitle,
         cwd: this.currentCwd,
+        activeProcess: activeProc,
       });
     }
   }

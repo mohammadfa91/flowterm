@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  expandTildePath,
   formatQuotedPath,
   formatShellCdCommand,
   isExternalAppExtension,
@@ -75,6 +76,63 @@ describe('fileExplorer helpers', () => {
     );
     expect(formatQuotedPath('E:\\Project\\AI Assistant')).toBe(
       '"E:\\Project\\AI Assistant"'
+    );
+  });
+
+  it('expands ~/ to Home (and falls back to Windows Documents when subpath only exists there)', async () => {
+    const tmp = await fs.promises.mkdtemp(
+      path.join(os.tmpdir(), 'rtl-term-tilde-')
+    );
+    tempDirs.push(tmp);
+    const fakeHome = path.join(tmp, 'home');
+    const fakeDocs = path.join(tmp, 'Documents');
+    await fs.promises.mkdir(path.join(fakeHome, '.gemini', 'brain'), {
+      recursive: true,
+    });
+    await fs.promises.mkdir(path.join(fakeDocs, 'MyDocsFolder'), {
+      recursive: true,
+    });
+
+    expect(
+      expandTildePath('~/.gemini/brain', {
+        platform: 'win32',
+        homeDir: fakeHome,
+        windowsDocumentsDir: fakeDocs,
+      })
+    ).toBe(path.join(fakeHome, '.gemini', 'brain'));
+
+    expect(
+      expandTildePath('~/MyDocsFolder', {
+        platform: 'win32',
+        homeDir: fakeHome,
+        windowsDocumentsDir: fakeDocs,
+      })
+    ).toBe(path.join(fakeDocs, 'MyDocsFolder'));
+
+    expect(
+      expandTildePath('~\\notes', {
+        platform: 'win32',
+        homeDir: fakeHome,
+        windowsDocumentsDir: fakeDocs,
+      })
+    ).toBe(path.join(fakeHome, 'notes'));
+
+    expect(
+      expandTildePath('~/', {
+        platform: 'linux',
+        homeDir: '/home/alice',
+      })
+    ).toBe('/home/alice');
+
+    expect(
+      expandTildePath('~/projects/rtl', {
+        platform: 'linux',
+        homeDir: '/home/alice',
+      })
+    ).toBe(path.join('/home/alice', 'projects', 'rtl'));
+
+    expect(expandTildePath('~other/dir', { platform: 'linux', homeDir: '/home/alice' })).toBe(
+      '~other/dir'
     );
   });
 });

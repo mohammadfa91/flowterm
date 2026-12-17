@@ -5,7 +5,6 @@ const LATIN_CHAR_RE = /[A-Za-z]/;
 const BOX_DRAWING_RE = /[\u2500-\u257F]/;
 const CODE_FENCE_RE = /^\s*```/;
 const MARKDOWN_TABLE_SEP_RE = /^\s*\|[\s:\-|]+\|\s*$/;
-const RTL_CHAR_GLOBAL_RE = /[\u0590-\u08FF\uFB1D-\uFEFC]/g;
 const LEADING_WEAK_PREFIX_RE =
   /^[\s\d.\-)*•●○◦▪▫▸▹►➤➜❯>$#\[\]()_:"'«»؛،؟?!/\\]+/;
 
@@ -93,13 +92,6 @@ export function classifyLine(
       return { direction: 'rtl', isMonospaceBlock: false, hasRtl: true };
     }
     if (LATIN_CHAR_RE.test(ch)) {
-      // If a Persian sentence begins with an English technical term/acronym
-      // (e.g. "systemd است.", "PostgreSQL در ...", "1. Telegram Bot API و ..."),
-      // keep the paragraph right-aligned instead of snapping to the left margin.
-      const rtlCount = (text.match(RTL_CHAR_GLOBAL_RE) || []).length;
-      if (rtlCount >= 2) {
-        return { direction: 'rtl', isMonospaceBlock: false, hasRtl: true };
-      }
       return { direction: 'ltr', isMonospaceBlock: false, hasRtl };
     }
   }
@@ -134,8 +126,9 @@ const TOKEN_PATTERN = new RegExp(
     String.raw`(?<=["'])[A-Za-z]:\\[^"'\r\n<>|*?]+(?=["'])`,
     // 4. Unquoted Windows paths (allows balanced parentheses, e.g. Sims(Kashaneh))
     String.raw`[A-Za-z]:\\[^\s<>"'|*?` + '`' + String.raw`]+(?::\d+(?::\d+)?)?`,
-    // 5. POSIX / relative paths containing slashes and at least one segment
-    String.raw`(?:~|\.{1,2})?\/[A-Za-z0-9._\-\/]+(?::\d+(?::\d+)?)?`,
+    // 5. Tilde & POSIX / relative paths containing slashes
+    String.raw`~(?:[\/\\][^\s<>"'|*?` + '`' + String.raw`]*)?(?::\d+(?::\d+)?)?`,
+    String.raw`(?:\.{1,2})?\/[A-Za-z0-9._\-\/]+(?::\d+(?::\d+)?)?`,
     // 6. Inline backtick code spans
     '`[^`]+`',
     // 7. Version numbers (v3.1.5.1, 1.2.3) and numeric decimals/durations (16.7s)
@@ -153,7 +146,8 @@ const TOKEN_PATTERN = new RegExp(
 
 const URL_TEST_RE = /^https?:\/\//i;
 const WIN_PATH_RE = /^([A-Za-z]:\\.+?)(?::(\d+)(?::(\d+))?)?$/;
-const POSIX_PATH_RE = /^((?:~|\.{1,2})?\/[A-Za-z0-9._\-\/]+?)(?::(\d+)(?::(\d+))?)?$/;
+const TILDE_PATH_RE = /^(~(?:[\/\\][^\s<>"'|*?]*?)?)(?::(\d+)(?::(\d+))?)?$/;
+const POSIX_PATH_RE = /^((?:\.{1,2})?\/[A-Za-z0-9._\-\/]+?)(?::(\d+)(?::(\d+))?)?$/;
 const FILE_WITH_EXT_RE =
   /^([A-Za-z0-9_\-\/\\]+\.[A-Za-z0-9]{1,8})(?::(\d+)(?::(\d+))?)?$/;
 
@@ -199,7 +193,7 @@ function parseFileMatch(raw: string): {
   line?: number;
   column?: number;
 } | null {
-  for (const re of [WIN_PATH_RE, POSIX_PATH_RE, FILE_WITH_EXT_RE]) {
+  for (const re of [WIN_PATH_RE, TILDE_PATH_RE, POSIX_PATH_RE, FILE_WITH_EXT_RE]) {
     const m = re.exec(raw);
     if (m) {
       return {
@@ -286,7 +280,26 @@ export function tokenizeBidiSegment(
 
     if (URL_TEST_RE.test(raw)) {
       tokens.push({ text: raw, kind: 'url' });
-    } else if (WIN_PATH_RE.test(raw)) {
+    } else if (raw.startsWith('`') && raw.endsWith('`') && raw.length > 2) {
+      const inner = raw.slice(1, -1);
+      const innerInfo =
+        WIN_PATH_RE.test(inner) || TILDE_PATH_RE.test(inner)
+          ? parseFileMatch(inner)
+          : null;
+      if (innerInfo) {
+        tokens.push({ text: '`', kind: 'text' });
+        tokens.push({
+          text: inner,
+          kind: 'filepath',
+          filePath: innerInfo.filePath,
+          line: innerInfo.line,
+          column: innerInfo.column,
+        });
+        tokens.push({ text: '`', kind: 'text' });
+      } else {
+        tokens.push({ text: raw, kind: isolateTokens ? 'bidi-ltr' : 'text' });
+      }
+    } else if (WIN_PATH_RE.test(raw) || TILDE_PATH_RE.test(raw)) {
       const { cleaned, suffix } = trimUnbalancedTrailingDelimiters(raw);
       const fileInfo = parseFileMatch(cleaned);
       if (fileInfo) {
@@ -305,7 +318,7 @@ export function tokenizeBidiSegment(
       }
     } else {
       const fileInfo = parseFileMatch(raw);
-      if (fileInfo && (POSIX_PATH_RE.test(raw) || raw.includes('.'))) {
+      if (fileInfo && (TILDE_PATH_RE.test(raw) || POSIX_PATH_RE.test(raw) || raw.includes('.'))) {
         // Avoid treating version numbers like v3.1.5.1 or 16.7s as file paths.
         const looksLikeVersionOrNumber = /^(?:v?\d+(?:\.\d+)+|\d+\.\d+[a-z]*)$/i.test(raw);
         if (looksLikeVersionOrNumber) {

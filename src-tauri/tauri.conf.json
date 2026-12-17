@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "RTL Terminal",
+  "productName": "FlowTerm",
   "version": "0.1.0",
-  "identifier": "dev.rtlterminal.app",
+  "identifier": "dev.flowterm.app",
   "build": {
     "beforeDevCommand": "npm run build:desktop-ui",
     "beforeBuildCommand": "npm run build:desktop-ui",
@@ -11,7 +11,7 @@
   "app": {
     "windows": [
       {
-        "title": "RTL Terminal",
+        "title": "FlowTerm",
         "width": 1240,
         "height": 800,
         "minWidth": 720,

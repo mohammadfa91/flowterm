@@ -1,24 +1,69 @@
+export interface KeyMapOptions {
+  isWindowsConpty?: boolean;
+  isWindowsPowerShell?: boolean;
+  bracketedPasteMode?: boolean;
+}
+
+export function matchesCtrlKeyLetter(
+  e: { key: string; code?: string },
+  letter: string
+): boolean {
+  const lower = letter.toLowerCase();
+  if (e.key.toLowerCase() === lower) {
+    return true;
+  }
+  return e.code === `Key${lower.toUpperCase()}`;
+}
+
+export function resolveShiftEnterSequence(options?: KeyMapOptions): string {
+  // On Windows ConPTY (PowerShell, cmd, or CLI apps like `agy` inside ConPTY),
+  // bracketed LF (\x1b[200~\n\x1b[201~) gets translated to literal "[13;5u" in
+  // Kitty keyboard mode. Win32 Shift+Enter (VK_RETURN=13, SHIFT_PRESSED=16)
+  // works natively for both PSReadLine AddLine and multi-line CLI prompts like `agy`.
+  if (options?.isWindowsConpty || options?.isWindowsPowerShell) {
+    return '\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_';
+  }
+  if (options?.bracketedPasteMode) {
+    return '\x1b[200~\n\x1b[201~';
+  }
+  return '\n';
+}
+
 /**
  * Translates browser KeyboardEvent into VT/ANSI byte sequences for the PTY.
  * Returns null if the event should be handled by the browser/IME/textarea instead.
  */
-export function mapKeyEventToPtySequence(e: KeyboardEvent): string | null {
+export function mapKeyEventToPtySequence(
+  e: KeyboardEvent,
+  options?: KeyMapOptions
+): string | null {
   if (e.isComposing || e.keyCode === 229) {
     return null;
   }
 
   const ctrl = e.ctrlKey && !e.altKey && !e.metaKey;
   const alt = e.altKey && !e.ctrlKey && !e.metaKey;
-  const plain = !e.ctrlKey && !e.altKey && !e.metaKey;
+  const plain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
 
   if (ctrl) {
-    // Ctrl+A .. Ctrl+Z (excluding Ctrl+C when user has selection, handled by caller;
-    // and excluding Ctrl+V / Ctrl+F / Ctrl+Shift+* handled by caller).
-    if (e.key.length === 1) {
-      const upper = e.key.toUpperCase();
-      const code = upper.charCodeAt(0);
-      if (code >= 65 && code <= 90 && !e.shiftKey) {
-        return String.fromCharCode(code - 64);
+    // Ctrl+A .. Ctrl+Z (supports non-Latin keyboard layouts via e.code fallback).
+    if (!e.shiftKey) {
+      let asciiLetter: string | null = null;
+      if (e.key.length === 1) {
+        const upper = e.key.toUpperCase();
+        const code = upper.charCodeAt(0);
+        if (code >= 65 && code <= 90) {
+          asciiLetter = upper;
+        }
+      }
+      if (!asciiLetter && e.code) {
+        const m = /^Key([A-Z])$/.exec(e.code);
+        if (m) {
+          asciiLetter = m[1];
+        }
+      }
+      if (asciiLetter) {
+        return String.fromCharCode(asciiLetter.charCodeAt(0) - 64);
       }
     }
     if (e.key === '[') {
@@ -52,6 +97,12 @@ export function mapKeyEventToPtySequence(e: KeyboardEvent): string | null {
 
   switch (e.key) {
     case 'Enter':
+      if (e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        return resolveShiftEnterSequence(options);
+      }
+      if (alt) {
+        return '\x1b\r';
+      }
       return '\r';
     case 'Backspace':
       return '\x7f';

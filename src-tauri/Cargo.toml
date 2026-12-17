@@ -1,12 +1,12 @@
 [package]
-name = "rtl-terminal"
+name = "flowterm"
 version = "0.1.0"
-description = "RTL Terminal - Specialized Persian/RTL & Mixed LTR Desktop Terminal"
-authors = ["rtl-terminal-dev"]
+description = "FlowTerm - Fast Rust desktop & VS Code terminal for AI CLIs, split panes, command runners, and multilingual BiDi/RTL workflows"
+authors = ["flowterm-dev"]
 edition = "2021"
 
 [lib]
-name = "rtl_terminal_lib"
+name = "flowterm_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

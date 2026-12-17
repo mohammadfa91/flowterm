@@ -2,7 +2,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::protocol::{
-    CustomCommandButton, DirectionMode, InputMode, ShellProfileId, TerminalSettings,
+    AppAutoProfile, CustomCommandButton, DirectionMode, InputMode, ShellProfileId,
+    TerminalSettings,
 };
 
 pub fn default_settings() -> TerminalSettings {
@@ -19,22 +20,37 @@ pub fn default_settings() -> TerminalSettings {
         force_utf8_on_windows: true,
         bidi_isolate_tokens: true,
         scrollback_lines: 5000,
+        toast_on_long_command_sec: 10,
+        toast_on_runner_events: true,
         custom_buttons: Vec::new(),
+        app_profiles: Vec::new(),
     }
 }
 
-fn config_file_path() -> Option<PathBuf> {
+pub fn config_file_path() -> Option<PathBuf> {
+    dirs::home_dir().map(|home| home.join(".flowterm").join("config.json"))
+}
+
+fn legacy_config_file_path() -> Option<PathBuf> {
     dirs::home_dir().map(|home| home.join(".rtl-terminal").join("config.json"))
 }
 
 pub fn load_settings() -> TerminalSettings {
-    let Some(path) = config_file_path() else {
-        return default_settings();
-    };
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return default_settings();
-    };
-    serde_json::from_str::<TerminalSettings>(&raw).unwrap_or_else(|_| default_settings())
+    if let Some(path) = config_file_path() {
+        if let Ok(raw) = fs::read_to_string(&path) {
+            return serde_json::from_str::<TerminalSettings>(&raw)
+                .unwrap_or_else(|_| default_settings());
+        }
+    }
+    if let Some(legacy_path) = legacy_config_file_path() {
+        if let Ok(raw) = fs::read_to_string(&legacy_path) {
+            if let Ok(migrated) = serde_json::from_str::<TerminalSettings>(&raw) {
+                save_settings(&migrated);
+                return migrated;
+            }
+        }
+    }
+    default_settings()
 }
 
 pub fn save_settings(settings: &TerminalSettings) {
@@ -105,9 +121,24 @@ pub fn apply_setting_update(
                 settings.scrollback_lines = (v as usize).clamp(500, 50_000);
             }
         }
+        "toastOnLongCommandSec" => {
+            if let Some(v) = value.as_u64() {
+                settings.toast_on_long_command_sec = v.min(3600);
+            }
+        }
+        "toastOnRunnerEvents" => {
+            if let Some(v) = value.as_bool() {
+                settings.toast_on_runner_events = v;
+            }
+        }
         "customButtons" => {
             if let Ok(v) = serde_json::from_value::<Vec<CustomCommandButton>>(value) {
                 settings.custom_buttons = v;
+            }
+        }
+        "appProfiles" => {
+            if let Ok(v) = serde_json::from_value::<Vec<AppAutoProfile>>(value) {
+                settings.app_profiles = v;
             }
         }
         _ => {}

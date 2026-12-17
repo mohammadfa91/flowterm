@@ -38,6 +38,43 @@ pub enum CustomButtonMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum ToastLevel {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppAutoProfile {
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    pub match_process: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direction: Option<DirectionMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_mode: Option<InputMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bidi_isolate_tokens: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub persian_font_family: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mono_font_family: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_height: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visible_button_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum RunnerStatus {
     Idle,
     Running,
@@ -156,6 +193,10 @@ pub struct SessionMeta {
     pub shell_label: String,
     pub profile_id: ShellProfileId,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_process: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub exited: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
@@ -167,6 +208,10 @@ pub struct TerminalSnapshot {
     pub session_id: String,
     pub title: String,
     pub shell_label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_process: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     pub is_alternate_screen: bool,
     pub cols: u16,
     pub rows: u16,
@@ -178,6 +223,14 @@ pub struct TerminalSnapshot {
     pub viewport_lines: Vec<RenderedLine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
+}
+
+fn default_toast_long_sec() -> u64 {
+    10
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -193,7 +246,14 @@ pub struct TerminalSettings {
     pub force_utf8_on_windows: bool,
     pub bidi_isolate_tokens: bool,
     pub scrollback_lines: usize,
+    #[serde(default = "default_toast_long_sec")]
+    pub toast_on_long_command_sec: u64,
+    #[serde(default = "default_true")]
+    pub toast_on_runner_events: bool,
+    #[serde(default)]
     pub custom_buttons: Vec<CustomCommandButton>,
+    #[serde(default)]
+    pub app_profiles: Vec<AppAutoProfile>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -248,6 +308,21 @@ pub enum WebviewToExtMessage {
         focused: bool,
     },
     OpenInEditor,
+    #[serde(rename_all = "camelCase")]
+    MoveSessionSurface {
+        #[allow(dead_code)]
+        session_id: String,
+        #[allow(dead_code)]
+        #[serde(default)]
+        session_ids: Option<Vec<String>>,
+        #[allow(dead_code)]
+        target: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    CopyToClipboard {
+        #[allow(dead_code)]
+        text: String,
+    },
     #[serde(rename_all = "camelCase")]
     RestartSession {
         session_id: String,
@@ -352,6 +427,25 @@ pub enum ExtToWebviewMessage {
         title: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        active_process: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    CommandCompleted {
+        session_id: String,
+        command: String,
+        duration_ms: u64,
+        title: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ToastNotification {
+        level: ToastLevel,
+        title: String,
+        body: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     SettingsUpdated {

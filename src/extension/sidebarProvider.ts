@@ -9,6 +9,7 @@ import {
 
 export type SidebarNode =
   | { kind: 'openAction' }
+  | { kind: 'openBottomAction' }
   | { kind: 'section'; id: 'active' | 'launchers' | 'shells'; label: string }
   | { kind: 'emptyActive' }
   | { kind: 'session'; sessionId: string; summary: ActiveSessionSummary }
@@ -31,14 +32,28 @@ export class RtlSidebarProvider implements vscode.TreeDataProvider<SidebarNode> 
     switch (element.kind) {
       case 'openAction': {
         const item = new vscode.TreeItem(
-          'Open New RTL Terminal',
+          'Open New Terminal (Main Window)',
           vscode.TreeItemCollapsibleState.None
         );
         item.iconPath = new vscode.ThemeIcon('terminal');
-        item.tooltip = 'Open a new RTL Terminal tab in the main editor area';
+        item.tooltip = 'Open a new FlowTerm tab in the main editor window';
         item.command = {
           command: 'rtlTerminal.openEditor',
-          title: 'Open New RTL Terminal',
+          title: 'Open New Terminal (Main Window)',
+        };
+        return item;
+      }
+
+      case 'openBottomAction': {
+        const item = new vscode.TreeItem(
+          'Open New Terminal (Bottom Panel)',
+          vscode.TreeItemCollapsibleState.None
+        );
+        item.iconPath = new vscode.ThemeIcon('layout-panel');
+        item.tooltip = 'Open a new FlowTerm tab in the bottom panel';
+        item.command = {
+          command: 'rtlTerminal.openBottomPanel',
+          title: 'Open New Terminal (Bottom Panel)',
         };
         return item;
       }
@@ -66,16 +81,20 @@ export class RtlSidebarProvider implements vscode.TreeDataProvider<SidebarNode> 
           displayLabel,
           vscode.TreeItemCollapsibleState.None
         );
-        item.contextValue = 'activeSession';
+        item.contextValue =
+          summary.surfaceKind === 'panel'
+            ? 'activeSessionPanel'
+            : 'activeSessionEditor';
         item.iconPath = new vscode.ThemeIcon(
           summary.shellLabel.toLowerCase().includes('powershell')
             ? 'terminal-powershell'
             : 'terminal'
         );
+        const whereTag = summary.surfaceKind === 'panel' ? 'Bottom Panel' : 'Main Window';
         item.description = summary.exited
-          ? `(exited${summary.exitCode !== undefined ? `: ${summary.exitCode}` : ''})`
-          : summary.sessionId;
-        item.tooltip = `Focus ${displayLabel} (${summary.sessionId})`;
+          ? `${whereTag} • exited${summary.exitCode !== undefined ? `: ${summary.exitCode}` : ''}`
+          : `${whereTag} • ${summary.sessionId}`;
+        item.tooltip = `Focus ${displayLabel} (${whereTag})`;
         item.command = {
           command: 'rtlTerminal.focusSession',
           title: 'Focus Terminal Tab',
@@ -92,7 +111,7 @@ export class RtlSidebarProvider implements vscode.TreeDataProvider<SidebarNode> 
         );
         item.iconPath = new vscode.ThemeIcon('rocket');
         item.description = launcher.command;
-        item.tooltip = `Run "${launcher.command}" in a new RTL Terminal editor tab`;
+        item.tooltip = `Run "${launcher.command}" in a new FlowTerm editor tab`;
         item.command = {
           command: 'rtlTerminal.runCustomLauncher',
           title: launcher.label,
@@ -128,6 +147,7 @@ export class RtlSidebarProvider implements vscode.TreeDataProvider<SidebarNode> 
     if (!element) {
       const nodes: SidebarNode[] = [
         { kind: 'openAction' },
+        { kind: 'openBottomAction' },
         { kind: 'section', id: 'active', label: 'Active Terminals' },
       ];
       if (readCustomLaunchers().length > 0) {

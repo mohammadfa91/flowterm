@@ -450,6 +450,7 @@ struct TitleTracker {
     default_shell_name: String,
     osc_process_name: Option<String>,
     submitted_command: Option<String>,
+    active_command_started: Option<(String, Instant)>,
     at_shell_prompt: bool,
     last_is_alternate_screen: bool,
     input_line_buffer: String,
@@ -462,9 +463,31 @@ impl TitleTracker {
             default_shell_name,
             osc_process_name: None,
             submitted_command: None,
+            active_command_started: None,
             at_shell_prompt: true,
             last_is_alternate_screen: false,
             input_line_buffer: String::new(),
+        }
+    }
+
+    fn active_process(&self) -> String {
+        let osc_is_shell = self
+            .osc_process_name
+            .as_deref()
+            .map(|p| p.eq_ignore_ascii_case(&self.default_shell_name))
+            .unwrap_or(false);
+        if let Some(ref osc) = self.osc_process_name {
+            if !osc_is_shell {
+                osc.clone()
+            } else {
+                self.submitted_command
+                    .clone()
+                    .unwrap_or_else(|| osc.clone())
+            }
+        } else {
+            self.submitted_command
+                .clone()
+                .unwrap_or_else(|| self.default_shell_name.clone())
         }
     }
 
@@ -472,25 +495,13 @@ impl TitleTracker {
         if self.has_custom_title {
             return current_title.to_string();
         }
-        let osc_is_shell = self
-            .osc_process_name
-            .as_deref()
-            .map(|p| p.eq_ignore_ascii_case(&self.default_shell_name))
-            .unwrap_or(false);
-        let active_proc = if let Some(ref osc) = self.osc_process_name {
-            if !osc_is_shell {
-                osc.as_str()
-            } else {
-                self.submitted_command
-                    .as_deref()
-                    .unwrap_or(osc.as_str())
-            }
-        } else {
-            self.submitted_command
-                .as_deref()
-                .unwrap_or(&self.default_shell_name)
-        };
-        format_tab_title(active_proc, cwd)
+        format_tab_title(&self.active_process(), cwd)
+    }
+
+    fn complete_active_command(&mut self) -> Option<(String, u64)> {
+        self.active_command_started
+            .take()
+            .map(|(cmd, started)| (cmd, started.elapsed().as_millis() as u64))
     }
 
     fn feed_input(&mut self, data: &str) -> bool {
@@ -545,7 +556,8 @@ impl TitleTracker {
             if ch == '\r' || ch == '\n' {
                 if self.at_shell_prompt && !self.last_is_alternate_screen {
                     if let Some(cmd) = extract_submitted_command_name(&self.input_line_buffer) {
-                        self.submitted_command = Some(cmd);
+                        self.submitted_command = Some(cmd.clone());
+                        self.active_command_started = Some((cmd, Instant::now()));
                         self.at_shell_prompt = false;
                         changed = true;
                     }
@@ -571,15 +583,16 @@ fn maybe_emit_title_update(
     on_event: &Arc<dyn Fn(ExtToWebviewMessage) + Send + Sync>,
 ) {
     let cwd = cwd_ref.lock().expect("cwd lock").clone();
-    let new_title_opt = {
+    let (new_title_opt, active_proc) = {
         let mut title_guard = title_ref.lock().expect("title lock");
         let tracker = tracker_ref.lock().expect("tracker lock");
         let next = tracker.desired_title(&cwd, &title_guard);
+        let proc_name = tracker.active_process();
         if next != *title_guard {
             *title_guard = next.clone();
-            Some(next)
+            (Some(next), proc_name)
         } else {
-            None
+            (None, proc_name)
         }
     };
     if let Some(title) = new_title_opt {
@@ -587,6 +600,7 @@ fn maybe_emit_title_update(
             session_id: session_id.to_string(),
             title,
             cwd: Some(cwd),
+            active_process: Some(active_proc),
         });
     }
 }
@@ -793,6 +807,7 @@ impl TerminalSession {
 
                 if let (Some(ref upd), Some(raw_title)) = (&update, screen_title_opt) {
                     let mut should_refresh = false;
+                    let mut completed_cmd: Option<(String, u64)> = None;
                     if let Ok(mut tr) = tracker_ref.lock() {
                         tr.last_is_alternate_screen = upd.is_alternate_screen;
                         if raw_title != last_raw_osc_title {
@@ -801,6 +816,9 @@ impl TerminalSession {
                             if !norm.is_empty() {
                                 if norm.eq_ignore_ascii_case(&tr.default_shell_name) {
                                     tr.submitted_command = None;
+                                    if completed_cmd.is_none() {
+                                        completed_cmd = tr.complete_active_command();
+                                    }
                                 }
                                 tr.osc_process_name = Some(norm);
                                 should_refresh = true;
@@ -818,6 +836,9 @@ impl TerminalSession {
                                     }
                                     tr.at_shell_prompt = true;
                                     tr.submitted_command = None;
+                                    if completed_cmd.is_none() {
+                                        completed_cmd = tr.complete_active_command();
+                                    }
                                     if cursor_line.text.trim().ends_with('>') {
                                         let osc_not_shell = tr
                                             .osc_process_name
@@ -832,6 +853,15 @@ impl TerminalSession {
                                 }
                             }
                         }
+                    }
+                    if let Some((cmd, duration_ms)) = completed_cmd {
+                        let cur_title = title_ref.lock().expect("title lock").clone();
+                        on_event_worker(ExtToWebviewMessage::CommandCompleted {
+                            session_id: sid_clone.clone(),
+                            command: cmd,
+                            duration_ms,
+                            title: cur_title,
+                        });
                     }
                     if should_refresh {
                         maybe_emit_title_update(
@@ -864,11 +894,15 @@ impl TerminalSession {
                         .unwrap_or_default();
                     let exit = exit_code_ref.lock().ok().and_then(|g| *g);
                     let current_title = title_ref.lock().expect("title lock").clone();
+                    let active_proc = tracker_ref.lock().ok().map(|t| t.active_process());
+                    let cur_cwd = cwd_ref.lock().ok().map(|c| c.clone());
                     on_event_worker(ExtToWebviewMessage::Snapshot {
                         snapshot: TerminalSnapshot {
                             session_id: sid_clone.clone(),
                             title: current_title,
                             shell_label: shell_label_clone.clone(),
+                            active_process: active_proc,
+                            cwd: cur_cwd,
                             is_alternate_screen: upd.is_alternate_screen,
                             cols: upd.cols,
                             rows: upd.rows,
@@ -1023,11 +1057,15 @@ impl TerminalSession {
                             has_unemitted_changes = false;
                             let exit = exit_code_ref.lock().ok().and_then(|g| *g);
                             let current_title = title_ref.lock().expect("title lock").clone();
+                            let active_proc = tracker_ref.lock().ok().map(|t| t.active_process());
+                            let cur_cwd = cwd_ref.lock().ok().map(|c| c.clone());
                             on_event_worker(ExtToWebviewMessage::Snapshot {
                                 snapshot: TerminalSnapshot {
                                     session_id: sid_clone.clone(),
                                     title: current_title,
                                     shell_label: shell_label_clone.clone(),
+                                    active_process: active_proc,
+                                    cwd: cur_cwd,
                                     is_alternate_screen: upd.is_alternate_screen,
                                     cols: upd.cols,
                                     rows: upd.rows,
@@ -1156,11 +1194,18 @@ impl TerminalSession {
     }
 
     pub fn get_meta(&self) -> SessionMeta {
+        let active_process = self
+            .title_tracker
+            .lock()
+            .ok()
+            .map(|t| t.active_process());
         SessionMeta {
             session_id: self.session_id.clone(),
             title: self.title(),
             shell_label: self.shell_label.clone(),
             profile_id: self.profile_id,
+            active_process,
+            cwd: Some(self.current_cwd()),
             exited: if self.is_exited() { Some(true) } else { None },
             exit_code: self.exit_code(),
         }
@@ -1169,10 +1214,17 @@ impl TerminalSession {
     pub fn get_snapshot(&self) -> TerminalSnapshot {
         let mut eng = self.buffer.lock().expect("buffer lock");
         let snap = eng.get_snapshot();
+        let active_process = self
+            .title_tracker
+            .lock()
+            .ok()
+            .map(|t| t.active_process());
         TerminalSnapshot {
             session_id: self.session_id.clone(),
             title: self.title(),
             shell_label: self.shell_label.clone(),
+            active_process,
+            cwd: Some(self.current_cwd()),
             is_alternate_screen: snap.is_alternate_screen,
             cols: snap.cols,
             rows: snap.rows,

@@ -2,9 +2,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::explorer::expand_tilde_path;
+use crate::notifier::format_duration_short;
 use crate::protocol::{
     CustomCommandButton, ExtToWebviewMessage, RunnerStateSummary, RunnerStatus, TerminalSettings,
-    TerminalSnapshot,
+    TerminalSnapshot, ToastLevel,
 };
 use crate::session::{SessionOptions, TerminalSession};
 
@@ -89,8 +91,8 @@ impl RunnerManager {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or(fallback_cwd)
-            .to_string();
+            .map(expand_tilde_path)
+            .unwrap_or_else(|| fallback_cwd.to_string());
         let color = button
             .color
             .clone()
@@ -126,12 +128,13 @@ impl RunnerManager {
                             let mut map = runners_ref.lock().expect("runners lock");
                             if let Some(rec) = map.get_mut(&rid_for_cb) {
                                 if rec.summary.detected_url.is_none() {
-                                    rec.summary.detected_url = Some(url);
-                                    Some(
+                                    rec.summary.detected_url = Some(url.clone());
+                                    Some((
+                                        rec.summary.label.clone(),
                                         map.iter()
                                             .map(|(k, v)| (k.clone(), v.summary.clone()))
                                             .collect(),
-                                    )
+                                    ))
                                 } else {
                                     None
                                 }
@@ -139,8 +142,15 @@ impl RunnerManager {
                                 None
                             }
                         };
-                        if let Some(runners) = states_opt {
+                        if let Some((label, runners)) = states_opt {
                             emit_ref(ExtToWebviewMessage::RunnersState { runners });
+                            emit_ref(ExtToWebviewMessage::ToastNotification {
+                                level: ToastLevel::Success,
+                                title: format!("Runner Ready: {}", label),
+                                body: format!("Listening on {}", url),
+                                url: Some(url),
+                                session_id: None,
+                            });
                         }
                     }
                     emit_ref(ExtToWebviewMessage::RunnerCommittedAppend {
@@ -179,12 +189,13 @@ impl RunnerManager {
                             let mut map = runners_ref.lock().expect("runners lock");
                             if let Some(rec) = map.get_mut(&rid_for_cb) {
                                 if rec.summary.detected_url.is_none() {
-                                    rec.summary.detected_url = Some(url);
-                                    Some(
+                                    rec.summary.detected_url = Some(url.clone());
+                                    Some((
+                                        rec.summary.label.clone(),
                                         map.iter()
                                             .map(|(k, v)| (k.clone(), v.summary.clone()))
                                             .collect(),
-                                    )
+                                    ))
                                 } else {
                                     None
                                 }
@@ -192,8 +203,15 @@ impl RunnerManager {
                                 None
                             }
                         };
-                        if let Some(runners) = states_opt {
+                        if let Some((label, runners)) = states_opt {
                             emit_ref(ExtToWebviewMessage::RunnersState { runners });
+                            emit_ref(ExtToWebviewMessage::ToastNotification {
+                                level: ToastLevel::Success,
+                                title: format!("Runner Ready: {}", label),
+                                body: format!("Listening on {}", url),
+                                url: Some(url),
+                                session_id: None,
+                            });
                         }
                     }
                     emit_ref(ExtToWebviewMessage::RunnerViewportUpdate {
@@ -214,17 +232,58 @@ impl RunnerManager {
                     });
                 }
                 ExtToWebviewMessage::SessionExited { exit_code, .. } => {
-                    let runners = {
+                    let (runners, toast_info) = {
                         let mut map = runners_ref.lock().expect("runners lock");
+                        let mut toast = None;
                         if let Some(rec) = map.get_mut(&rid_for_cb) {
+                            let elapsed_ms = rec
+                                .summary
+                                .started_at
+                                .map(|s| now_ms().saturating_sub(s))
+                                .unwrap_or(0);
+                            let was_stopping = rec.summary.status == RunnerStatus::Stopping;
                             rec.summary.status = RunnerStatus::Exited;
                             rec.summary.exit_code = Some(exit_code);
+                            if !was_stopping && (exit_code != 0 || elapsed_ms >= 5000) {
+                                let level = if exit_code == 0 {
+                                    ToastLevel::Info
+                                } else {
+                                    ToastLevel::Error
+                                };
+                                toast = Some((
+                                    level,
+                                    if exit_code == 0 {
+                                        format!("Runner Exited: {}", rec.summary.label)
+                                    } else {
+                                        format!(
+                                            "Runner Failed ({}): {}",
+                                            exit_code, rec.summary.label
+                                        )
+                                    },
+                                    format!(
+                                        "{} ended after {}",
+                                        rec.summary.command,
+                                        format_duration_short(elapsed_ms)
+                                    ),
+                                ));
+                            }
                         }
-                        map.iter()
+                        let list = map
+                            .iter()
                             .map(|(k, v)| (k.clone(), v.summary.clone()))
-                            .collect()
+                            .collect();
+                        (list, toast)
                     };
                     emit_ref(ExtToWebviewMessage::RunnersState { runners });
+                    if let Some((level, title, body)) = toast_info {
+                        emit_ref(ExtToWebviewMessage::ToastNotification {
+                            level,
+                            title,
+                            body,
+                            url: None,
+                            session_id: None,
+                        });
+                    }
                 }
                 _ => {}
             }

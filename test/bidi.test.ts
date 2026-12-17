@@ -61,18 +61,21 @@ describe('classifyLine', () => {
     expect(classifyLine('سلام دنیا', 'ltr').direction).toBe('ltr');
   });
 
-  it('keeps Persian sentences starting with Latin technical terms RTL in auto mode', () => {
-    expect(classifyLine('systemd است.', 'auto').direction).toBe('rtl');
+  it('treats lines starting with English characters as LTR even if they contain Persian characters', () => {
+    expect(classifyLine('systemd است.', 'auto').direction).toBe('ltr');
     expect(
       classifyLine('1. Telegram Bot API و Webhooks (در ایران فیلتر است)', 'auto')
         .direction
-    ).toBe('rtl');
+    ).toBe('ltr');
     expect(classifyLine('PostgreSQL در MIGRATION_PLAN.md', 'auto').direction).toBe(
-      'rtl'
+      'ltr'
     );
     expect(classifyLine('Ubuntu 24.04 یا Debian 12 حتماً)', 'auto').direction).toBe(
-      'rtl'
+      'ltr'
     );
+    expect(
+      classifyLine('• فایلهای پروژه با TypeScript و Node.js', 'auto').direction
+    ).toBe('rtl');
   });
 
   it('keeps shell prompts and CLI tool status lines LTR even with Persian content', () => {
@@ -179,5 +182,26 @@ describe('tokenizeBidiSegment', () => {
     );
     expect(t2[0]).toEqual({ text: '1. ', kind: 'text' });
     expect(t2[1]).toEqual({ text: 'Telegram Bot API', kind: 'bidi-ltr' });
+  });
+
+  it('detects tilde-prefixed paths ~/ and ~\\ as clickable filepaths including quoted/backticked paths', () => {
+    const t1 = tokenizeBidiSegment('Open ~/Projects/app.ts:12 or ~/', true);
+    const files1 = t1.filter((t) => t.kind === 'filepath');
+    expect(files1.map((f) => f.filePath)).toContain('~/Projects/app.ts');
+    expect(files1.find((f) => f.filePath === '~/Projects/app.ts')?.line).toBe(12);
+    expect(files1.map((f) => f.filePath)).toContain('~/');
+
+    const t2 = tokenizeBidiSegment('cd ~\\Docs\\notes.md', true);
+    expect(t2.find((t) => t.kind === 'filepath')?.filePath).toBe(
+      '~\\Docs\\notes.md'
+    );
+
+    const t3 = tokenizeBidiSegment(
+      'See (`~/.gemini/antigravity-cli/brain/26e84914-d2e3-40a4-a736-4c2e99df1ac8/screenshots/22_esmfamil_bg_webp.png`)',
+      true
+    );
+    expect(t3.find((t) => t.kind === 'filepath')?.filePath).toBe(
+      '~/.gemini/antigravity-cli/brain/26e84914-d2e3-40a4-a736-4c2e99df1ac8/screenshots/22_esmfamil_bg_webp.png'
+    );
   });
 });

@@ -4,6 +4,7 @@ mod config;
 mod controller;
 mod explorer;
 mod fonts;
+mod notifier;
 mod protocol;
 mod runners;
 mod session;
@@ -13,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use controller::DesktopController;
+use explorer::expand_tilde_path;
 use protocol::WebviewToExtMessage;
 use tauri::{Manager, RunEvent};
 
@@ -28,13 +30,14 @@ fn normalize_cli_cwd_candidate(raw: &str) -> Option<String> {
         return None;
     }
 
-    let normalized = if trimmed.len() == 2
-        && trimmed.as_bytes()[0].is_ascii_alphabetic()
-        && trimmed.as_bytes()[1] == b':'
+    let expanded = expand_tilde_path(trimmed);
+    let normalized = if expanded.len() == 2
+        && expanded.as_bytes()[0].is_ascii_alphabetic()
+        && expanded.as_bytes()[1] == b':'
     {
-        format!("{}\\", trimmed)
+        format!("{}\\", expanded)
     } else {
-        trimmed.to_string()
+        expanded
     };
 
     let p = PathBuf::from(&normalized);
@@ -119,7 +122,7 @@ pub fn run() {
             write_clipboard_text
         ])
         .build(tauri::generate_context!())
-        .expect("error while building RTL Terminal desktop application");
+        .expect("error while building FlowTerm desktop application");
 
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
@@ -127,6 +130,7 @@ pub fn run() {
             if let Some(ctrl) = state.controller.get() {
                 ctrl.shutdown();
             }
+            notifier::shutdown();
         }
     });
 }

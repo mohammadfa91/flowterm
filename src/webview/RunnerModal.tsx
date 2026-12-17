@@ -6,6 +6,7 @@ import {
   RenderedLine,
   RunnerStateSummary,
 } from '../shared/protocol';
+import { matchesCtrlKeyLetter } from './keyMapper';
 import { TerminalLineView } from './TerminalLineView';
 import { getTerminalTransport } from './transport';
 
@@ -83,11 +84,44 @@ export const RunnerModal: React.FC<RunnerModalProps> = ({
         e.preventDefault();
         e.stopPropagation();
         onClose();
+        return;
+      }
+      if (
+        e.ctrlKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        !e.metaKey &&
+        matchesCtrlKeyLetter(e, 'c')
+      ) {
+        const activeEl = document.activeElement;
+        if (
+          activeEl instanceof HTMLInputElement &&
+          (activeEl.selectionStart ?? 0) !== (activeEl.selectionEnd ?? 0)
+        ) {
+          return;
+        }
+        const sel = window.getSelection();
+        const selected = sel?.toString() || '';
+        if (selected.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          void getTerminalTransport().writeClipboard(selected);
+          sel?.removeAllRanges();
+          return;
+        }
+        if (
+          isActive &&
+          (!(activeEl instanceof HTMLInputElement) || activeEl.value.length === 0)
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          onSendInput('\x03');
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [onClose]);
+  }, [isActive, onClose, onSendInput]);
 
   const allLines = useMemo(() => {
     if (!buffer) {

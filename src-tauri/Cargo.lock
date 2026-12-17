@@ -797,6 +797,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowterm"
+version = "0.1.0"
+dependencies = [
+ "dirs 5.0.1",
+ "open",
+ "portable-pty",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "vt100",
+]
+
+[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2387,20 +2401,6 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-streams",
  "web-sys",
-]
-
-[[package]]
-name = "rtl-terminal"
-version = "0.1.0"
-dependencies = [
- "dirs 5.0.1",
- "open",
- "portable-pty",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "vt100",
 ]
 
 [[package]]

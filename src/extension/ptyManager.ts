@@ -134,7 +134,7 @@ function spawnViaSidecar(options: PtySpawnOptions): IPtyHandle {
         emitExit(msg.exitCode ?? 0);
       } else if (msg.type === 'error') {
         for (const fn of dataListeners) {
-          fn(`\r\n[RTL Terminal PTY Error]: ${msg.message}\r\n`);
+          fn(`\r\n[FlowTerm PTY Error]: ${msg.message}\r\n`);
         }
         emitExit(1);
       }

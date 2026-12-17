@@ -13,7 +13,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const EXTERNAL_EXTENSIONS: &[&str] = &[
     "docx", "doc", "xlsx", "xls", "pptx", "ppt", "pdf", "zip", "rar", "7z", "tar", "gz", "exe",
-    "msi", "mp4", "mp3", "wav", "avi", "mkv",
+    "msi", "mp4", "mp3", "wav", "avi", "mkv", "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico",
 ];
 
 pub fn is_external_app_extension(file_path: &str) -> bool {
@@ -24,18 +24,66 @@ pub fn is_external_app_extension(file_path: &str) -> bool {
     matches!(ext.as_deref(), Some(e) if EXTERNAL_EXTENSIONS.contains(&e))
 }
 
+pub fn tilde_base_dir() -> PathBuf {
+    dirs::home_dir()
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn expand_tilde_path_with_dirs(
+    raw: &str,
+    home_dir: &Path,
+    docs_dir: Option<&Path>,
+) -> String {
+    let trimmed = raw.trim();
+    if trimmed == "~" || trimmed == "~/" || trimmed == "~\\" {
+        return clean_display_path(home_dir);
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        let segments: Vec<&str> = rest.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+        let mut home_candidate = home_dir.to_path_buf();
+        for seg in &segments {
+            home_candidate.push(seg);
+        }
+        if !segments.is_empty() && !home_candidate.exists() {
+            if let Some(docs) = docs_dir {
+                let mut docs_candidate = docs.to_path_buf();
+                for seg in &segments {
+                    docs_candidate.push(seg);
+                }
+                if docs_candidate.exists() {
+                    return clean_display_path(&docs_candidate);
+                }
+            }
+        }
+        return clean_display_path(&home_candidate);
+    }
+    raw.to_string()
+}
+
+pub fn expand_tilde_path(raw: &str) -> String {
+    let home = tilde_base_dir();
+    let docs = if cfg!(windows) {
+        dirs::document_dir()
+    } else {
+        None
+    };
+    expand_tilde_path_with_dirs(raw, &home, docs.as_deref())
+}
+
 pub fn format_shell_cd_command(dir_path: &str, profile_id: ShellProfileId) -> String {
+    let expanded = expand_tilde_path(dir_path);
     if profile_id == ShellProfileId::Pwsh
         || profile_id == ShellProfileId::Powershell
         || (profile_id == ShellProfileId::Auto && cfg!(windows))
     {
-        let escaped = dir_path.replace('\'', "''");
+        let escaped = expanded.replace('\'', "''");
         return format!("Set-Location -LiteralPath '{}'\r", escaped);
     }
     if profile_id == ShellProfileId::Cmd {
-        return format!("cd /d \"{}\"\r", dir_path);
+        return format!("cd /d \"{}\"\r", expanded);
     }
-    let escaped = dir_path.replace('\'', "'\\''");
+    let escaped = expanded.replace('\'', "'\\''");
     format!("cd '{}'\r", escaped)
 }
 
@@ -84,7 +132,8 @@ pub fn build_breadcrumbs(dir_path: &Path) -> Vec<BreadcrumbItem> {
 }
 
 pub fn list_directory(dir_path: &str) -> DirectoryListing {
-    let resolved = fs::canonicalize(dir_path).unwrap_or_else(|_| PathBuf::from(dir_path));
+    let expanded = expand_tilde_path(dir_path);
+    let resolved = fs::canonicalize(&expanded).unwrap_or_else(|_| PathBuf::from(&expanded));
     let resolved_str = clean_display_path(&resolved);
     let parent_path = resolved
         .parent()
@@ -148,6 +197,8 @@ pub fn list_directory(dir_path: &str) -> DirectoryListing {
 }
 
 pub fn open_file_in_desktop(file_path: &str, line: Option<u32>, column: Option<u32>) {
+    let expanded = expand_tilde_path(file_path);
+    let file_path = expanded.as_str();
     if is_external_app_extension(file_path) {
         let _ = open::that(file_path);
         return;
@@ -174,6 +225,8 @@ pub fn open_file_in_desktop(file_path: &str, line: Option<u32>, column: Option<u
 }
 
 pub fn reveal_in_os(target_path: &str) {
+    let expanded = expand_tilde_path(target_path);
+    let target_path = expanded.as_str();
     #[cfg(windows)]
     {
         let p = Path::new(target_path);
@@ -253,5 +306,45 @@ mod tests {
             format_shell_cd_command("E:\\My App", ShellProfileId::Cmd),
             "cd /d \"E:\\My App\"\r"
         );
+    }
+
+    #[test]
+    fn expands_tilde_prefix_to_home_with_documents_fallback() {
+        let tmp = std::env::temp_dir().join(format!(
+            "rtl-term-tilde-rust-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let home = tmp.join("home");
+        let docs = tmp.join("Documents");
+        fs::create_dir_all(home.join(".gemini").join("brain")).unwrap();
+        fs::create_dir_all(docs.join("DocsOnly")).unwrap();
+
+        assert_eq!(
+            expand_tilde_path_with_dirs("~", &home, Some(&docs)),
+            home.to_string_lossy()
+        );
+        assert_eq!(
+            expand_tilde_path_with_dirs("~/", &home, Some(&docs)),
+            home.to_string_lossy()
+        );
+        assert_eq!(
+            expand_tilde_path_with_dirs("~/.gemini/brain", &home, Some(&docs)),
+            home.join(".gemini").join("brain").to_string_lossy()
+        );
+        assert_eq!(
+            expand_tilde_path_with_dirs("~/DocsOnly", &home, Some(&docs)),
+            docs.join("DocsOnly").to_string_lossy()
+        );
+        assert_eq!(
+            expand_tilde_path_with_dirs("~\\Projects\\app", &home, Some(&docs)),
+            home.join("Projects").join("app").to_string_lossy()
+        );
+        assert_eq!(
+            expand_tilde_path_with_dirs("~other/dir", &home, Some(&docs)),
+            "~other/dir"
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

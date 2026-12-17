@@ -7,6 +7,7 @@ import {
   TerminalSettings,
   TerminalSnapshot,
 } from '../shared/protocol';
+import { expandTildePath } from './fileExplorer';
 import { TerminalSession } from './terminalSession';
 
 interface RunnerRecord {
@@ -49,7 +50,9 @@ export class RunnerManager implements vscode.Disposable {
       existing.session?.dispose();
     }
 
-    const cwd = button.cwd?.trim() || fallbackCwd;
+    const cwd = button.cwd?.trim()
+      ? expandTildePath(button.cwd.trim())
+      : fallbackCwd;
     const color = sanitizeColor(button.color);
     const sessionId = `runner-${this.nextPtyNum++}`;
     const session = new TerminalSession(
@@ -91,6 +94,13 @@ export class RunnerManager implements vscode.Disposable {
         if (found) {
           record.summary = { ...record.summary, detectedUrl: found };
           this.broadcastStates();
+          this.onEvent({
+            type: 'toastNotification',
+            level: 'success',
+            title: `Runner Ready: ${record.summary.label}`,
+            body: `Listening on ${found}`,
+            url: found,
+          });
           break;
         }
       }
@@ -130,12 +140,29 @@ export class RunnerManager implements vscode.Disposable {
       } else if (msg.type === 'clearView') {
         this.onEvent({ type: 'runnerClearView', runnerId });
       } else if (msg.type === 'sessionExited') {
+        const wasStopping = record.summary.status === 'stopping';
+        const elapsedMs = record.summary.startedAt
+          ? Math.max(0, Date.now() - record.summary.startedAt)
+          : 0;
         record.summary = {
           ...record.summary,
           status: 'exited',
           exitCode: msg.exitCode,
         };
         this.broadcastStates();
+        if (!wasStopping && (msg.exitCode !== 0 || elapsedMs >= 5000)) {
+          const sec = Math.floor(elapsedMs / 1000);
+          const durText = sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${sec % 60}s`;
+          this.onEvent({
+            type: 'toastNotification',
+            level: msg.exitCode === 0 ? 'info' : 'error',
+            title:
+              msg.exitCode === 0
+                ? `Runner Exited: ${record.summary.label}`
+                : `Runner Failed (${msg.exitCode}): ${record.summary.label}`,
+            body: `${record.summary.command} ended after ${durText}`,
+          });
+        }
       }
     });
 

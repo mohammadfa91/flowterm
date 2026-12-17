@@ -1,13 +1,13 @@
 {
-  "name": "rtl-terminal",
-  "displayName": "RTL Terminal",
-  "description": "Customizable VS Code terminal with native RTL/LTR direction, Vazir Persian typography, BiDi isolation, and toggleable Direct/Composer input.",
+  "name": "flowterm",
+  "displayName": "FlowTerm",
+  "description": "A fast Rust desktop & VS Code terminal built for AI CLIs and multilingual workflows — split panes, per-app auto-profiles, background command runners, and native BiDi/RTL support.",
   "version": "0.1.0",
-  "publisher": "rtl-terminal-dev",
+  "publisher": "flowterm-dev",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/mohammadfa91/rtl-terminal.git"
+    "url": "https://github.com/mohammadfa91/flowterm.git"
   },
   "engines": {
     "vscode": "^1.90.0"
@@ -30,7 +30,11 @@
   "main": "./dist/extension.js",
   "activationEvents": [
     "onView:rtlTerminal.sidebarView",
+    "onView:rtlTerminal.bottomView",
     "onCommand:rtlTerminal.openEditor",
+    "onCommand:rtlTerminal.openBottomPanel",
+    "onCommand:rtlTerminal.moveToBottomPanel",
+    "onCommand:rtlTerminal.moveToMainArea",
     "onCommand:rtlTerminal.newSession",
     "onCommand:rtlTerminal.openShellProfile",
     "onCommand:rtlTerminal.focusSession",
@@ -42,7 +46,14 @@
       "activitybar": [
         {
           "id": "rtlTerminal",
-          "title": "RTL Terminal",
+          "title": "FlowTerm",
+          "icon": "media/activitybar-icon.svg"
+        }
+      ],
+      "panel": [
+        {
+          "id": "rtlTerminalPanel",
+          "title": "FlowTerm",
           "icon": "media/activitybar-icon.svg"
         }
       ]
@@ -51,64 +62,89 @@
       "rtlTerminal": [
         {
           "id": "rtlTerminal.sidebarView",
-          "name": "RTL Terminal"
+          "name": "FlowTerm"
+        }
+      ],
+      "rtlTerminalPanel": [
+        {
+          "type": "webview",
+          "id": "rtlTerminal.bottomView",
+          "name": "FlowTerm"
         }
       ]
     },
     "commands": [
       {
         "command": "rtlTerminal.openEditor",
-        "title": "Open New Terminal Tab",
-        "category": "RTL Terminal",
+        "title": "Open New Terminal (Main Window)",
+        "category": "FlowTerm",
         "icon": "$(add)"
+      },
+      {
+        "command": "rtlTerminal.openBottomPanel",
+        "title": "Open New Terminal (Bottom Panel)",
+        "category": "FlowTerm",
+        "icon": "$(layout-panel)"
+      },
+      {
+        "command": "rtlTerminal.moveToBottomPanel",
+        "title": "Move Active Terminal to Bottom Panel",
+        "category": "FlowTerm",
+        "icon": "$(arrow-down)"
+      },
+      {
+        "command": "rtlTerminal.moveToMainArea",
+        "title": "Move Active Terminal to Main Window",
+        "category": "FlowTerm",
+        "icon": "$(arrow-up)"
       },
       {
         "command": "rtlTerminal.newSession",
         "title": "New Shell Session",
-        "category": "RTL Terminal",
+        "category": "FlowTerm",
         "icon": "$(add)"
       },
       {
         "command": "rtlTerminal.openShellProfile",
         "title": "Launch Shell in New Tab",
-        "category": "RTL Terminal"
+        "category": "FlowTerm"
       },
       {
         "command": "rtlTerminal.runCustomLauncher",
         "title": "Run Custom Launcher",
-        "category": "RTL Terminal"
+        "category": "FlowTerm"
       },
       {
         "command": "rtlTerminal.focusSession",
         "title": "Focus Terminal Tab",
-        "category": "RTL Terminal"
+        "category": "FlowTerm"
       },
       {
         "command": "rtlTerminal.closeSessionFromTree",
         "title": "Close Terminal Session",
-        "category": "RTL Terminal",
+        "category": "FlowTerm",
         "icon": "$(trash)"
       },
       {
         "command": "rtlTerminal.refreshSidebar",
         "title": "Refresh Shells",
-        "category": "RTL Terminal",
+        "category": "FlowTerm",
         "icon": "$(refresh)"
       },
       {
         "command": "rtlTerminal.toggleDirection",
         "title": "Cycle Text Direction (Auto / RTL / LTR)",
-        "category": "RTL Terminal"
+        "category": "FlowTerm"
       },
       {
         "command": "rtlTerminal.toggleInputMode",
         "title": "Toggle Input Mode (Direct / Composer)",
-        "category": "RTL Terminal"
+        "category": "FlowTerm"
       },
       {
         "command": "rtlTerminal.clear",
         "title": "Clear Terminal",
-        "category": "RTL Terminal",
+        "category": "FlowTerm",
         "icon": "$(clear-all)"
       }
     ],
@@ -127,8 +163,18 @@
       ],
       "view/item/context": [
         {
+          "command": "rtlTerminal.moveToBottomPanel",
+          "when": "view == rtlTerminal.sidebarView && viewItem == activeSessionEditor",
+          "group": "inline"
+        },
+        {
+          "command": "rtlTerminal.moveToMainArea",
+          "when": "view == rtlTerminal.sidebarView && viewItem == activeSessionPanel",
+          "group": "inline"
+        },
+        {
           "command": "rtlTerminal.closeSessionFromTree",
-          "when": "view == rtlTerminal.sidebarView && viewItem == activeSession",
+          "when": "view == rtlTerminal.sidebarView && (viewItem == activeSessionEditor || viewItem == activeSessionPanel || viewItem == activeSession)",
           "group": "inline"
         }
       ]
@@ -153,7 +199,7 @@
       }
     ],
     "configuration": {
-      "title": "RTL Terminal",
+      "title": "FlowTerm",
       "properties": {
         "rtlTerminal.defaultShell": {
           "type": "string",
@@ -230,10 +276,53 @@
           "maximum": 50000,
           "description": "Maximum scrollback lines kept per terminal session."
         },
+        "rtlTerminal.toastOnLongCommandSec": {
+          "type": "number",
+          "default": 10,
+          "minimum": 0,
+          "maximum": 3600,
+          "description": "Show a notification when a foreground command completes after running at least this many seconds (0 disables)."
+        },
+        "rtlTerminal.toastOnRunnerEvents": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show notifications when background runners detect a local URL or exit."
+        },
+        "rtlTerminal.appProfiles": {
+          "type": "array",
+          "default": [],
+          "description": "Per-app auto-profile rules (shared with FlowTerm Desktop via ~/.flowterm/config.json).",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "matchProcess"
+            ],
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "enabled": { "type": "boolean", "default": true },
+              "matchProcess": { "type": "string" },
+              "matchCwd": { "type": "string" },
+              "direction": { "type": "string", "enum": ["auto", "rtl", "ltr"] },
+              "inputMode": { "type": "string", "enum": ["direct", "composer"] },
+              "bidiIsolateTokens": { "type": "boolean" },
+              "persianFontFamily": { "type": "string" },
+              "monoFontFamily": { "type": "string" },
+              "fontSize": { "type": "number" },
+              "lineHeight": { "type": "number" },
+              "visibleButtonIds": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
+            }
+          }
+        },
         "rtlTerminal.customLaunchers": {
           "type": "array",
           "default": [],
-          "description": "1-click command launchers shown in the Quick Launch section of the RTL Terminal sidebar.",
+          "description": "1-click command launchers shown in the Quick Launch section of the FlowTerm sidebar.",
           "items": {
             "type": "object",
             "required": [
@@ -270,7 +359,7 @@
         "rtlTerminal.customButtons": {
           "type": "array",
           "default": [],
-          "description": "Custom colored command buttons displayed in the RTL Terminal quick-command bar.",
+          "description": "Custom colored command buttons displayed in the FlowTerm quick-command dock.",
           "items": {
             "type": "object",
             "required": [

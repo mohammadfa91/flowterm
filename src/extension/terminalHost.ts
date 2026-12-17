@@ -11,13 +11,21 @@ import {
   WebviewToExtMessage,
 } from '../shared/protocol';
 import { discoverShellProfiles } from './shellProfiles';
+import { sanitizeAppProfiles } from '../shared/appProfiles';
 import { sanitizeCustomButtons } from '../shared/customButtons';
 import {
+  expandTildePath,
   formatShellCdCommand,
   isExternalAppExtension,
   listDirectory,
 } from './fileExplorer';
 import { RunnerManager } from './runnerManager';
+import {
+  getSharedConfigPath,
+  loadSharedSettings,
+  sanitizeTerminalSettings,
+  saveSharedSettings,
+} from './sharedConfig';
 import { getInstalledFonts } from './systemFonts';
 import { TerminalSession } from './terminalSession';
 import { getWebviewHtml } from './webviewHtml';
@@ -26,11 +34,13 @@ export interface ActiveSessionSummary {
   sessionId: string;
   label: string;
   shellLabel: string;
+  surfaceKind: 'editor' | 'panel';
   exited: boolean;
   exitCode?: number;
 }
 
-interface EditorTabEntry {
+interface EditorSurface {
+  kind: 'editor';
   panel: vscode.WebviewPanel;
   sessionIds: string[];
   activeSessionId: string | null;
@@ -38,7 +48,30 @@ interface EditorTabEntry {
   disposables: vscode.Disposable[];
 }
 
-export function readTerminalSettings(): TerminalSettings {
+interface BottomPanelSurface {
+  kind: 'panel';
+  view: vscode.WebviewView | null;
+  sessionIds: string[];
+  activeSessionId: string | null;
+  webviewReady: boolean;
+  disposables: vscode.Disposable[];
+}
+
+type HostSurface = EditorSurface | BottomPanelSurface;
+
+function getSurfaceWebview(surface: HostSurface): vscode.Webview | null {
+  return surface.kind === 'editor' ? surface.panel.webview : surface.view?.webview ?? null;
+}
+
+function postToSurface(surface: HostSurface, msg: ExtToWebviewMessage): void {
+  if (!surface.webviewReady) {
+    return;
+  }
+  const webview = getSurfaceWebview(surface);
+  webview?.postMessage(msg);
+}
+
+export function readVsCodeFallbackSettings(): TerminalSettings {
   const cfg = vscode.workspace.getConfiguration('rtlTerminal');
   return {
     defaultShell: cfg.get<ShellProfileId>('defaultShell', 'auto'),
@@ -57,10 +90,19 @@ export function readTerminalSettings(): TerminalSettings {
     forceUtf8OnWindows: cfg.get<boolean>('forceUtf8OnWindows', true),
     bidiIsolateTokens: cfg.get<boolean>('bidiIsolateTokens', true),
     scrollbackLines: cfg.get<number>('scrollbackLines', 5000),
+    toastOnLongCommandSec: cfg.get<number>('toastOnLongCommandSec', 10),
+    toastOnRunnerEvents: cfg.get<boolean>('toastOnRunnerEvents', true),
     customButtons: sanitizeCustomButtons(
       cfg.get<unknown>('customButtons', [])
     ),
+    appProfiles: sanitizeAppProfiles(
+      cfg.get<unknown>('appProfiles', [])
+    ),
   };
+}
+
+export function readTerminalSettings(): TerminalSettings {
+  return loadSharedSettings(readVsCodeFallbackSettings());
 }
 
 export function readCustomLaunchers(): CustomLauncherConfig[] {
@@ -92,13 +134,28 @@ export function readCustomLaunchers(): CustomLauncherConfig[] {
   return result;
 }
 
-export class TerminalController implements vscode.Disposable {
+export class TerminalController
+  implements vscode.Disposable, vscode.WebviewViewProvider
+{
   private readonly sessions = new Map<string, TerminalSession>();
   private readonly sessionDisposables = new Map<string, vscode.Disposable>();
-  private readonly sessionToTab = new Map<string, EditorTabEntry>();
-  private readonly tabs = new Set<EditorTabEntry>();
-  private lastFocusedTab: EditorTabEntry | null = null;
+  private readonly sessionToSurface = new Map<string, HostSurface>();
+  private readonly editorSurfaces = new Set<EditorSurface>();
+  private readonly bottomSurface: BottomPanelSurface = {
+    kind: 'panel',
+    view: null,
+    sessionIds: [],
+    activeSessionId: null,
+    webviewReady: false,
+    disposables: [],
+  };
+  private lastFocusedSurface: HostSurface | null = null;
   private nextSessionNum = 1;
+  private sharedConfigTimer: NodeJS.Timeout | null = null;
+  private lastSharedMtimeMs = 0;
+  private lastSharedRaw = '';
+  private ignoreConfigChangeUntil = 0;
+  private ignoreSharedPollUntil = 0;
 
   private readonly didChangeSessionsEmitter = new vscode.EventEmitter<void>();
   public readonly onDidChangeSessions: vscode.Event<void> =
@@ -106,22 +163,109 @@ export class TerminalController implements vscode.Disposable {
   private readonly runnerManager: RunnerManager;
 
   constructor(private readonly context: vscode.ExtensionContext) {
-    this.runnerManager = new RunnerManager(context.extensionPath, (msg) => {
-      for (const entry of this.tabs) {
-        if (entry.webviewReady) {
-          entry.panel.webview.postMessage(msg);
+    const sharedPath = getSharedConfigPath();
+    loadSharedSettings(readVsCodeFallbackSettings(), sharedPath);
+    try {
+      if (fs.existsSync(sharedPath)) {
+        this.lastSharedMtimeMs = fs.statSync(sharedPath).mtimeMs;
+        this.lastSharedRaw = fs.readFileSync(sharedPath, 'utf8');
+      }
+    } catch {
+      // Ignore stat errors
+    }
+
+    this.sharedConfigTimer = setInterval(() => {
+      if (Date.now() < this.ignoreSharedPollUntil) {
+        return;
+      }
+      try {
+        if (!fs.existsSync(sharedPath)) {
+          return;
         }
+        const mtime = fs.statSync(sharedPath).mtimeMs;
+        if (mtime === this.lastSharedMtimeMs) {
+          return;
+        }
+        this.lastSharedMtimeMs = mtime;
+        const raw = fs.readFileSync(sharedPath, 'utf8');
+        if (raw === this.lastSharedRaw) {
+          return;
+        }
+        this.lastSharedRaw = raw;
+        const updated = readTerminalSettings();
+        for (const surface of this.getAllSurfaces()) {
+          postToSurface(surface, { type: 'settingsUpdated', settings: updated });
+        }
+      } catch {
+        // Ignore transient read race
+      }
+    }, 1200);
+
+    this.runnerManager = new RunnerManager(context.extensionPath, (msg) => {
+      if (msg.type === 'toastNotification') {
+        const settings = readTerminalSettings();
+        if (settings.toastOnRunnerEvents === false) {
+          return;
+        }
+        this.maybeShowVsCodeNotification(msg.level, msg.title, msg.body, msg.url);
+      }
+      for (const surface of this.getAllSurfaces()) {
+        postToSurface(surface, msg);
       }
     });
   }
 
+  public resolveWebviewView(webviewView: vscode.WebviewView): void {
+    for (const d of this.bottomSurface.disposables) {
+      d.dispose();
+    }
+    this.bottomSurface.disposables = [];
+    this.bottomSurface.view = webviewView;
+    this.bottomSurface.webviewReady = false;
+
+    webviewView.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [
+        vscode.Uri.joinPath(this.context.extensionUri, 'dist'),
+        vscode.Uri.joinPath(this.context.extensionUri, 'media'),
+      ],
+    };
+
+    webviewView.title = 'FlowTerm';
+    webviewView.webview.html = getWebviewHtml(
+      webviewView.webview,
+      this.context.extensionUri
+    );
+
+    this.bottomSurface.disposables.push(
+      webviewView.webview.onDidReceiveMessage((msg: WebviewToExtMessage) => {
+        void this.handleMessage(this.bottomSurface, msg);
+      }),
+      webviewView.onDidChangeVisibility(() => {
+        if (webviewView.visible) {
+          this.lastFocusedSurface = this.bottomSurface;
+        }
+      }),
+      webviewView.onDidDispose(() => {
+        this.disposeBottomView();
+      })
+    );
+
+    this.lastFocusedSurface = this.bottomSurface;
+  }
+
   public openEditorTerminal(
     profileId?: ShellProfileId,
-    options?: { initialCommand?: string; title?: string; cwd?: string }
+    options?: {
+      initialCommand?: string;
+      title?: string;
+      cwd?: string;
+      existingSessionId?: string;
+    }
   ): void {
     const panel = vscode.window.createWebviewPanel(
       'rtlTerminal.editor',
-      'RTL Terminal',
+      'FlowTerm',
       vscode.ViewColumn.Active,
       {
         enableScripts: true,
@@ -139,7 +283,8 @@ export class TerminalController implements vscode.Disposable {
       'terminal-rtl.svg'
     );
 
-    const entry: EditorTabEntry = {
+    const entry: EditorSurface = {
+      kind: 'editor',
       panel,
       sessionIds: [],
       activeSessionId: null,
@@ -147,8 +292,14 @@ export class TerminalController implements vscode.Disposable {
       disposables: [],
     };
 
-    this.createSessionInTab(entry, profileId, options);
-    this.updatePanelTitle(entry);
+    if (options?.existingSessionId && this.sessions.has(options.existingSessionId)) {
+      entry.sessionIds.push(options.existingSessionId);
+      entry.activeSessionId = options.existingSessionId;
+      this.sessionToSurface.set(options.existingSessionId, entry);
+    } else {
+      this.createSessionInSurface(entry, profileId, options);
+    }
+    this.updateSurfaceTitle(entry);
 
     panel.webview.html = getWebviewHtml(
       panel.webview,
@@ -161,68 +312,224 @@ export class TerminalController implements vscode.Disposable {
       }),
       panel.onDidChangeViewState((e) => {
         if (e.webviewPanel.active) {
-          this.lastFocusedTab = entry;
+          this.lastFocusedSurface = entry;
         }
       }),
       panel.onDidDispose(() => {
-        this.disposeTabEntry(entry);
+        this.disposeEditorSurface(entry);
       })
     );
 
-    this.tabs.add(entry);
-    this.lastFocusedTab = entry;
+    this.editorSurfaces.add(entry);
+    this.lastFocusedSurface = entry;
+    this.didChangeSessionsEmitter.fire();
+  }
+
+  public openBottomTerminal(
+    profileId?: ShellProfileId,
+    options?: { initialCommand?: string; title?: string; cwd?: string }
+  ): void {
+    const created = this.createSessionInSurface(
+      this.bottomSurface,
+      profileId,
+      options
+    );
+    this.updateSurfaceTitle(this.bottomSurface);
+    this.lastFocusedSurface = this.bottomSurface;
+
+    if (this.bottomSurface.view) {
+      this.bottomSurface.view.show?.(false);
+      if (this.bottomSurface.webviewReady) {
+        this.sendSurfaceSessions(this.bottomSurface);
+        postToSurface(this.bottomSurface, {
+          type: 'snapshot',
+          snapshot: created.getSnapshot(),
+        });
+      }
+    } else {
+      void vscode.commands.executeCommand('rtlTerminal.bottomView.focus');
+    }
+
+    this.didChangeSessionsEmitter.fire();
+  }
+
+  public moveSessionSurface(
+    sessionId: string | undefined,
+    target: 'editor' | 'panel',
+    extraSessionIds?: string[]
+  ): void {
+    const requestedIds =
+      extraSessionIds && extraSessionIds.length > 0
+        ? extraSessionIds.filter((id) => this.sessions.has(id))
+        : [];
+    const primaryId =
+      sessionId || requestedIds[0] || this.getTargetSurface()?.activeSessionId;
+    if (!primaryId) {
+      if (target === 'panel') {
+        this.openBottomTerminal();
+      } else {
+        this.openEditorTerminal();
+      }
+      return;
+    }
+
+    const idsToMove =
+      requestedIds.length > 0
+        ? requestedIds
+        : [primaryId].filter((id) => this.sessions.has(id));
+    if (idsToMove.length === 0) {
+      return;
+    }
+
+    const src = this.sessionToSurface.get(primaryId);
+    const primarySession = this.sessions.get(primaryId);
+    if (!src || !primarySession) {
+      return;
+    }
+
+    if (src.kind === target) {
+      this.focusSession(primaryId);
+      return;
+    }
+
+    const moveSet = new Set(idsToMove);
+    // Detach moved sessions from source surface without killing their live PTYs.
+    src.sessionIds = src.sessionIds.filter((id) => !moveSet.has(id));
+    if (src.kind === 'editor' && src.sessionIds.length === 0) {
+      src.activeSessionId = null;
+      src.panel.dispose();
+    } else {
+      if (src.activeSessionId && moveSet.has(src.activeSessionId)) {
+        src.activeSessionId = src.sessionIds[src.sessionIds.length - 1] ?? null;
+      }
+      this.updateSurfaceTitle(src);
+      if (src.webviewReady) {
+        this.sendSurfaceSessions(src);
+        if (src.activeSessionId) {
+          const next = this.sessions.get(src.activeSessionId);
+          if (next) {
+            postToSurface(src, {
+              type: 'snapshot',
+              snapshot: next.getSnapshot(),
+            });
+          }
+        }
+      }
+    }
+
+    if (target === 'panel') {
+      for (const sid of idsToMove) {
+        if (!this.bottomSurface.sessionIds.includes(sid)) {
+          this.bottomSurface.sessionIds.push(sid);
+        }
+        this.sessionToSurface.set(sid, this.bottomSurface);
+      }
+      this.bottomSurface.activeSessionId = primaryId;
+      this.updateSurfaceTitle(this.bottomSurface);
+      this.lastFocusedSurface = this.bottomSurface;
+
+      if (this.bottomSurface.view) {
+        this.bottomSurface.view.show?.(false);
+        if (this.bottomSurface.webviewReady) {
+          this.sendSurfaceSessions(this.bottomSurface);
+          for (const sid of idsToMove) {
+            const s = this.sessions.get(sid);
+            if (s) {
+              postToSurface(this.bottomSurface, {
+                type: 'snapshot',
+                snapshot: s.getSnapshot(),
+              });
+            }
+          }
+        }
+      } else {
+        void vscode.commands.executeCommand('rtlTerminal.bottomView.focus');
+      }
+    } else {
+      const firstId = idsToMove[0];
+      this.openEditorTerminal(undefined, { existingSessionId: firstId });
+      const destSurface = this.sessionToSurface.get(firstId);
+      if (destSurface && destSurface.kind === 'editor') {
+        for (const sid of idsToMove.slice(1)) {
+          destSurface.sessionIds.push(sid);
+          this.sessionToSurface.set(sid, destSurface);
+        }
+        destSurface.activeSessionId = primaryId;
+        this.updateSurfaceTitle(destSurface);
+        if (destSurface.webviewReady) {
+          this.sendSurfaceSessions(destSurface);
+          for (const sid of idsToMove) {
+            const s = this.sessions.get(sid);
+            if (s) {
+              postToSurface(destSurface, {
+                type: 'snapshot',
+                snapshot: s.getSnapshot(),
+              });
+            }
+          }
+        }
+      }
+    }
+
     this.didChangeSessionsEmitter.fire();
   }
 
   public focusSession(sessionId: string): void {
-    const entry = this.sessionToTab.get(sessionId);
-    if (!entry) {
+    const surface = this.sessionToSurface.get(sessionId);
+    if (!surface) {
       return;
     }
-    entry.activeSessionId = sessionId;
-    this.lastFocusedTab = entry;
-    this.updatePanelTitle(entry);
-    if (entry.webviewReady) {
-      this.sendTabSessions(entry);
+    surface.activeSessionId = sessionId;
+    this.lastFocusedSurface = surface;
+    this.updateSurfaceTitle(surface);
+    if (surface.webviewReady) {
+      this.sendSurfaceSessions(surface);
       const session = this.sessions.get(sessionId);
       if (session) {
-        entry.panel.webview.postMessage({
+        postToSurface(surface, {
           type: 'snapshot',
           snapshot: session.getSnapshot(),
-        } satisfies ExtToWebviewMessage);
+        });
       }
     }
-    entry.panel.reveal(entry.panel.viewColumn);
+    if (surface.kind === 'editor') {
+      surface.panel.reveal(surface.panel.viewColumn);
+    } else if (surface.view) {
+      surface.view.show?.(false);
+    } else {
+      void vscode.commands.executeCommand('rtlTerminal.bottomView.focus');
+    }
   }
 
   public closeSession(sessionId: string): void {
-    const entry = this.sessionToTab.get(sessionId);
-    if (!entry) {
+    const surface = this.sessionToSurface.get(sessionId);
+    if (!surface) {
       return;
     }
 
     this.disposeSingleSession(sessionId);
-    entry.sessionIds = entry.sessionIds.filter((id) => id !== sessionId);
+    surface.sessionIds = surface.sessionIds.filter((id) => id !== sessionId);
 
-    if (entry.sessionIds.length === 0) {
-      entry.panel.dispose();
+    if (surface.kind === 'editor' && surface.sessionIds.length === 0) {
+      surface.panel.dispose();
       return;
     }
 
-    if (entry.activeSessionId === sessionId) {
-      entry.activeSessionId = entry.sessionIds[entry.sessionIds.length - 1];
+    if (surface.activeSessionId === sessionId) {
+      surface.activeSessionId =
+        surface.sessionIds[surface.sessionIds.length - 1] ?? null;
     }
-    this.updatePanelTitle(entry);
+    this.updateSurfaceTitle(surface);
 
-    if (entry.webviewReady) {
-      this.sendTabSessions(entry);
-      if (entry.activeSessionId) {
-        const next = this.sessions.get(entry.activeSessionId);
+    if (surface.webviewReady) {
+      this.sendSurfaceSessions(surface);
+      if (surface.activeSessionId) {
+        const next = this.sessions.get(surface.activeSessionId);
         if (next) {
-          entry.panel.webview.postMessage({
+          postToSurface(surface, {
             type: 'snapshot',
             snapshot: next.getSnapshot(),
-          } satisfies ExtToWebviewMessage);
+          });
         }
       }
     }
@@ -232,8 +539,8 @@ export class TerminalController implements vscode.Disposable {
 
   public getActiveSessionsInfo(): ActiveSessionSummary[] {
     const result: ActiveSessionSummary[] = [];
-    for (const entry of this.tabs) {
-      for (const sessionId of entry.sessionIds) {
+    for (const surface of this.getAllSurfaces()) {
+      for (const sessionId of surface.sessionIds) {
         const session = this.sessions.get(sessionId);
         if (!session) {
           continue;
@@ -242,6 +549,7 @@ export class TerminalController implements vscode.Disposable {
           sessionId: session.sessionId,
           label: session.title,
           shellLabel: session.shellLabel,
+          surfaceKind: surface.kind,
           exited: session.exited,
           exitCode: session.exitCode,
         });
@@ -251,38 +559,55 @@ export class TerminalController implements vscode.Disposable {
   }
 
   public clearActiveSession(): void {
-    const targetTab = this.getTargetTab();
-    if (!targetTab?.activeSessionId) {
+    const targetSurface = this.getTargetSurface();
+    if (!targetSurface?.activeSessionId) {
       return;
     }
-    this.sessions.get(targetTab.activeSessionId)?.clear();
+    this.sessions.get(targetSurface.activeSessionId)?.clear();
   }
 
   public broadcastCommand(msg: ExtToWebviewMessage): void {
-    const targetTab = this.getTargetTab();
-    if (targetTab?.webviewReady) {
-      targetTab.panel.webview.postMessage(msg);
+    const targetSurface = this.getTargetSurface();
+    if (targetSurface) {
+      postToSurface(targetSurface, msg);
     }
   }
 
   public notifySettingsChanged(): void {
+    if (Date.now() < this.ignoreConfigChangeUntil) {
+      return;
+    }
+    const merged = sanitizeTerminalSettings(
+      readVsCodeFallbackSettings(),
+      readTerminalSettings()
+    );
+    this.persistSharedSettings(merged);
     const msg: ExtToWebviewMessage = {
       type: 'settingsUpdated',
-      settings: readTerminalSettings(),
+      settings: merged,
     };
-    for (const entry of this.tabs) {
-      if (entry.webviewReady) {
-        entry.panel.webview.postMessage(msg);
-      }
+    for (const surface of this.getAllSurfaces()) {
+      postToSurface(surface, msg);
     }
   }
 
   public dispose(): void {
+    if (this.sharedConfigTimer) {
+      clearInterval(this.sharedConfigTimer);
+      this.sharedConfigTimer = null;
+    }
     this.runnerManager.dispose();
-    for (const entry of Array.from(this.tabs)) {
+    for (const entry of Array.from(this.editorSurfaces)) {
       entry.panel.dispose();
     }
-    this.tabs.clear();
+    this.editorSurfaces.clear();
+    this.disposeBottomView();
+    for (const sid of Array.from(this.bottomSurface.sessionIds)) {
+      this.disposeSingleSession(sid);
+    }
+    this.bottomSurface.sessionIds = [];
+    this.bottomSurface.activeSessionId = null;
+
     for (const sub of this.sessionDisposables.values()) {
       sub.dispose();
     }
@@ -291,20 +616,25 @@ export class TerminalController implements vscode.Disposable {
       session.dispose();
     }
     this.sessions.clear();
-    this.sessionToTab.clear();
+    this.sessionToSurface.clear();
     this.didChangeSessionsEmitter.dispose();
   }
 
-  private createSessionInTab(
-    entry: EditorTabEntry,
+  private getAllSurfaces(): HostSurface[] {
+    return [...this.editorSurfaces, this.bottomSurface];
+  }
+
+  private createSessionInSurface(
+    surface: HostSurface,
     profileId?: ShellProfileId,
     options?: { initialCommand?: string; title?: string; cwd?: string },
     insertAtIndex?: number
   ): TerminalSession {
     const settings = readTerminalSettings();
     const id = `session-${this.nextSessionNum++}`;
+    const resolvedCwd = options?.cwd ? expandTildePath(options.cwd) : undefined;
     const workspaceFolder =
-      options?.cwd ||
+      resolvedCwd ||
       vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ||
       process.env.USERPROFILE ||
       process.env.HOME ||
@@ -325,49 +655,69 @@ export class TerminalController implements vscode.Disposable {
     );
 
     const sub = session.subscribe((msg) => {
-      if (entry.webviewReady) {
-        entry.panel.webview.postMessage(msg);
+      const targetSurface = this.sessionToSurface.get(id);
+      if (targetSurface) {
+        postToSurface(targetSurface, msg);
       }
       if (msg.type === 'sessionTitleChanged') {
-        if (entry.activeSessionId === msg.sessionId) {
-          this.updatePanelTitle(entry);
+        if (targetSurface && targetSurface.activeSessionId === msg.sessionId) {
+          this.updateSurfaceTitle(targetSurface);
         }
         this.didChangeSessionsEmitter.fire();
       } else if (msg.type === 'sessionExited') {
         this.didChangeSessionsEmitter.fire();
+      } else if (msg.type === 'commandCompleted') {
+        const currentSettings = readTerminalSettings();
+        const thresholdSec = currentSettings.toastOnLongCommandSec ?? 10;
+        if (thresholdSec > 0 && msg.durationMs >= thresholdSec * 1000) {
+          const sec = Math.floor(msg.durationMs / 1000);
+          const durText = sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${sec % 60}s`;
+          const toastTitle = `Command Finished (${durText})`;
+          const toastBody = `\`${msg.command}\` completed in FlowTerm`;
+          this.maybeShowVsCodeNotification('success', toastTitle, toastBody);
+          if (targetSurface) {
+            postToSurface(targetSurface, {
+              type: 'toastNotification',
+              level: 'success',
+              title: toastTitle,
+              body: toastBody,
+              sessionId: msg.sessionId,
+            });
+          }
+        }
       }
     });
 
     this.sessions.set(id, session);
     this.sessionDisposables.set(id, sub);
-    this.sessionToTab.set(id, entry);
+    this.sessionToSurface.set(id, surface);
     if (
       insertAtIndex !== undefined &&
       insertAtIndex >= 0 &&
-      insertAtIndex <= entry.sessionIds.length
+      insertAtIndex <= surface.sessionIds.length
     ) {
-      entry.sessionIds.splice(insertAtIndex, 0, id);
+      surface.sessionIds.splice(insertAtIndex, 0, id);
     } else {
-      entry.sessionIds.push(id);
+      surface.sessionIds.push(id);
     }
-    entry.activeSessionId = id;
+    surface.activeSessionId = id;
 
     return session;
   }
 
-  private restartSession(entry: EditorTabEntry, oldSessionId: string): void {
+  private restartSession(surface: HostSurface, oldSessionId: string): void {
     const oldSession = this.sessions.get(oldSessionId);
     if (!oldSession) {
       return;
     }
-    const idx = entry.sessionIds.indexOf(oldSessionId);
+    const idx = surface.sessionIds.indexOf(oldSessionId);
     const { profileId, initialCommand, title, currentCwd } = oldSession;
 
     this.disposeSingleSession(oldSessionId);
-    entry.sessionIds = entry.sessionIds.filter((id) => id !== oldSessionId);
+    surface.sessionIds = surface.sessionIds.filter((id) => id !== oldSessionId);
 
-    const replacement = this.createSessionInTab(
-      entry,
+    const replacement = this.createSessionInSurface(
+      surface,
       profileId,
       {
         initialCommand,
@@ -377,22 +727,27 @@ export class TerminalController implements vscode.Disposable {
       idx
     );
 
-    if (entry.webviewReady) {
-      this.sendTabSessions(entry);
-      entry.panel.webview.postMessage({
+    if (surface.webviewReady) {
+      this.sendSurfaceSessions(surface);
+      postToSurface(surface, {
         type: 'snapshot',
         snapshot: replacement.getSnapshot(),
-      } satisfies ExtToWebviewMessage);
+      });
     }
-    this.updatePanelTitle(entry);
+    this.updateSurfaceTitle(surface);
     this.didChangeSessionsEmitter.fire();
   }
 
-  private updatePanelTitle(entry: EditorTabEntry): void {
-    const active = entry.activeSessionId
-      ? this.sessions.get(entry.activeSessionId)
+  private updateSurfaceTitle(surface: HostSurface): void {
+    const active = surface.activeSessionId
+      ? this.sessions.get(surface.activeSessionId)
       : undefined;
-    entry.panel.title = active?.title || 'RTL Terminal';
+    const title = active?.title || 'FlowTerm';
+    if (surface.kind === 'editor') {
+      surface.panel.title = title;
+    } else if (surface.view) {
+      surface.view.title = title;
+    }
   }
 
   private disposeSingleSession(sessionId: string): void {
@@ -400,14 +755,23 @@ export class TerminalController implements vscode.Disposable {
     this.sessionDisposables.delete(sessionId);
     this.sessions.get(sessionId)?.dispose();
     this.sessions.delete(sessionId);
-    this.sessionToTab.delete(sessionId);
+    this.sessionToSurface.delete(sessionId);
   }
 
-  private disposeTabEntry(entry: EditorTabEntry): void {
-    if (!this.tabs.has(entry)) {
+  private disposeBottomView(): void {
+    for (const d of this.bottomSurface.disposables) {
+      d.dispose();
+    }
+    this.bottomSurface.disposables = [];
+    this.bottomSurface.view = null;
+    this.bottomSurface.webviewReady = false;
+  }
+
+  private disposeEditorSurface(entry: EditorSurface): void {
+    if (!this.editorSurfaces.has(entry)) {
       return;
     }
-    this.tabs.delete(entry);
+    this.editorSurfaces.delete(entry);
 
     for (const d of entry.disposables) {
       d.dispose();
@@ -420,115 +784,144 @@ export class TerminalController implements vscode.Disposable {
     entry.sessionIds = [];
     entry.activeSessionId = null;
 
-    if (this.lastFocusedTab === entry) {
-      const remaining = Array.from(this.tabs);
-      this.lastFocusedTab =
-        remaining.length > 0 ? remaining[remaining.length - 1] : null;
+    if (this.lastFocusedSurface === entry) {
+      const remaining = Array.from(this.editorSurfaces);
+      this.lastFocusedSurface =
+        remaining.length > 0
+          ? remaining[remaining.length - 1]
+          : this.bottomSurface.view
+            ? this.bottomSurface
+            : null;
     }
 
     this.didChangeSessionsEmitter.fire();
   }
 
-  private getTargetTab(): EditorTabEntry | null {
-    if (this.lastFocusedTab && this.tabs.has(this.lastFocusedTab)) {
-      return this.lastFocusedTab;
+  private getTargetSurface(): HostSurface | null {
+    if (this.lastFocusedSurface) {
+      if (
+        this.lastFocusedSurface.kind === 'editor' &&
+        this.editorSurfaces.has(this.lastFocusedSurface)
+      ) {
+        return this.lastFocusedSurface;
+      }
+      if (
+        this.lastFocusedSurface.kind === 'panel' &&
+        this.bottomSurface.sessionIds.length > 0
+      ) {
+        return this.bottomSurface;
+      }
     }
-    const remaining = Array.from(this.tabs);
-    return remaining.length > 0 ? remaining[remaining.length - 1] : null;
+    const remaining = Array.from(this.editorSurfaces);
+    if (remaining.length > 0) {
+      return remaining[remaining.length - 1];
+    }
+    if (this.bottomSurface.view || this.bottomSurface.sessionIds.length > 0) {
+      return this.bottomSurface;
+    }
+    return null;
   }
 
-  private getTabSessionsMeta(entry: EditorTabEntry) {
-    return entry.sessionIds
+  private getSurfaceSessionsMeta(surface: HostSurface) {
+    return surface.sessionIds
       .map((id) => this.sessions.get(id)?.getMeta())
       .filter((m): m is NonNullable<typeof m> => Boolean(m));
   }
 
-  private sendTabSessions(entry: EditorTabEntry): void {
-    entry.panel.webview.postMessage({
+  private sendSurfaceSessions(surface: HostSurface): void {
+    postToSurface(surface, {
       type: 'sessionsChanged',
-      sessions: this.getTabSessionsMeta(entry),
-      activeSessionId: entry.activeSessionId,
-    } satisfies ExtToWebviewMessage);
+      surfaceKind: surface.kind,
+      sessions: this.getSurfaceSessionsMeta(surface),
+      activeSessionId: surface.activeSessionId,
+    });
   }
 
   private async handleMessage(
-    entry: EditorTabEntry,
+    surface: HostSurface,
     msg: WebviewToExtMessage
   ): Promise<void> {
     switch (msg.type) {
       case 'ready': {
-        entry.webviewReady = true;
-        if (entry.sessionIds.length === 0) {
-          this.createSessionInTab(entry);
+        surface.webviewReady = true;
+        if (surface.sessionIds.length === 0) {
+          this.createSessionInSurface(surface);
           this.didChangeSessionsEmitter.fire();
         }
         const settings = readTerminalSettings();
         const profiles = discoverShellProfiles();
-        entry.panel.webview.postMessage({
+        postToSurface(surface, {
           type: 'init',
+          surfaceKind: surface.kind,
           settings,
           profiles,
-          sessions: this.getTabSessionsMeta(entry),
-          activeSessionId: entry.activeSessionId,
-        } satisfies ExtToWebviewMessage);
+          sessions: this.getSurfaceSessionsMeta(surface),
+          activeSessionId: surface.activeSessionId,
+        });
 
-        if (entry.activeSessionId) {
-          const active = this.sessions.get(entry.activeSessionId);
+        if (surface.activeSessionId) {
+          const active = this.sessions.get(surface.activeSessionId);
           if (active) {
-            entry.panel.webview.postMessage({
+            postToSurface(surface, {
               type: 'snapshot',
               snapshot: active.getSnapshot(),
-            } satisfies ExtToWebviewMessage);
+            });
           }
         }
         void getInstalledFonts().then((fonts) => {
-          if (entry.webviewReady) {
-            entry.panel.webview.postMessage({
-              type: 'installedFonts',
-              fonts,
-            } satisfies ExtToWebviewMessage);
-          }
+          postToSurface(surface, {
+            type: 'installedFonts',
+            fonts,
+          });
         });
-        entry.panel.webview.postMessage({
+        postToSurface(surface, {
           type: 'runnersState',
           runners: this.runnerManager.getStates(),
-        } satisfies ExtToWebviewMessage);
+        });
         break;
       }
       case 'createSession': {
-        const session = this.createSessionInTab(entry, msg.profileId);
-        this.updatePanelTitle(entry);
-        this.sendTabSessions(entry);
-        entry.panel.webview.postMessage({
+        const session = this.createSessionInSurface(surface, msg.profileId);
+        this.updateSurfaceTitle(surface);
+        this.sendSurfaceSessions(surface);
+        postToSurface(surface, {
           type: 'snapshot',
           snapshot: session.getSnapshot(),
-        } satisfies ExtToWebviewMessage);
+        });
         this.didChangeSessionsEmitter.fire();
         break;
       }
       case 'closeSession':
-        if (entry.sessionIds.includes(msg.sessionId)) {
+        if (surface.sessionIds.includes(msg.sessionId)) {
           this.closeSession(msg.sessionId);
         }
         break;
       case 'switchSession': {
         if (
-          entry.sessionIds.includes(msg.sessionId) &&
+          surface.sessionIds.includes(msg.sessionId) &&
           this.sessions.has(msg.sessionId)
         ) {
-          entry.activeSessionId = msg.sessionId;
-          this.updatePanelTitle(entry);
-          this.sendTabSessions(entry);
+          surface.activeSessionId = msg.sessionId;
+          this.updateSurfaceTitle(surface);
+          this.sendSurfaceSessions(surface);
           const target = this.sessions.get(msg.sessionId);
           if (target) {
-            entry.panel.webview.postMessage({
+            postToSurface(surface, {
               type: 'snapshot',
               snapshot: target.getSnapshot(),
-            } satisfies ExtToWebviewMessage);
+            });
           }
         }
         break;
       }
+      case 'moveSessionSurface':
+        this.moveSessionSurface(msg.sessionId, msg.target, msg.sessionIds);
+        break;
+      case 'copyToClipboard':
+        if (msg.text) {
+          await vscode.env.clipboard.writeText(msg.text);
+        }
+        break;
       case 'input':
         this.sessions.get(msg.sessionId)?.writeInput(msg.data);
         break;
@@ -539,14 +932,14 @@ export class TerminalController implements vscode.Disposable {
         this.sessions.get(msg.sessionId)?.clear();
         break;
       case 'openFile':
-        await this.openWorkspaceFile(entry, msg.path, msg.line, msg.column);
+        await this.openWorkspaceFile(surface, msg.path, msg.line, msg.column);
         break;
       case 'openExternal':
         await vscode.env.openExternal(vscode.Uri.parse(msg.url));
         break;
       case 'browseDirectory': {
-        const active = entry.activeSessionId
-          ? this.sessions.get(entry.activeSessionId)
+        const active = surface.activeSessionId
+          ? this.sessions.get(surface.activeSessionId)
           : undefined;
         const fallbackDir =
           active?.currentCwd ||
@@ -555,41 +948,62 @@ export class TerminalController implements vscode.Disposable {
           process.env.HOME ||
           process.cwd();
         const listing = await listDirectory(msg.path || fallbackDir);
-        entry.panel.webview.postMessage({
+        postToSurface(surface, {
           type: 'explorerListing',
           listing,
-        } satisfies ExtToWebviewMessage);
-        break;
-      }
-      case 'openTerminalInDir':
-        this.openEditorTerminal(undefined, {
-          cwd: msg.path,
         });
         break;
-      case 'cdToDirectory': {
-        const targetSession = this.sessions.get(msg.sessionId);
-        if (targetSession) {
-          targetSession.writeInput(
-            formatShellCdCommand(msg.path, targetSession.profileId)
-          );
-          targetSession.setCwd(msg.path);
+      }
+      case 'openTerminalInDir': {
+        const expanded = expandTildePath(msg.path);
+        if (surface.kind === 'panel') {
+          this.openBottomTerminal(undefined, { cwd: expanded });
+        } else {
+          this.openEditorTerminal(undefined, { cwd: expanded });
         }
         break;
       }
-      case 'revealInOs':
+      case 'cdToDirectory': {
+        const expanded = expandTildePath(msg.path);
+        const targetSession = this.sessions.get(msg.sessionId);
+        if (targetSession) {
+          targetSession.writeInput(
+            formatShellCdCommand(expanded, targetSession.profileId)
+          );
+          targetSession.setCwd(expanded);
+        }
+        break;
+      }
+      case 'revealInOs': {
+        const expanded = expandTildePath(msg.path);
         await vscode.commands.executeCommand(
           'revealFileInOS',
-          vscode.Uri.file(msg.path)
+          vscode.Uri.file(expanded)
         );
         break;
+      }
       case 'updateSetting': {
+        const current = readTerminalSettings();
+        const next = sanitizeTerminalSettings(
+          { ...current, [msg.key]: msg.value },
+          current
+        );
+        this.persistSharedSettings(next);
+        for (const s of this.getAllSurfaces()) {
+          postToSurface(s, { type: 'settingsUpdated', settings: next });
+        }
+        this.ignoreConfigChangeUntil = Date.now() + 1000;
         const cfg = vscode.workspace.getConfiguration('rtlTerminal');
-        await cfg.update(msg.key, msg.value, vscode.ConfigurationTarget.Global);
+        await cfg.update(
+          msg.key,
+          next[msg.key],
+          vscode.ConfigurationTarget.Global
+        );
         break;
       }
       case 'setFocusContext':
         if (msg.focused) {
-          this.lastFocusedTab = entry;
+          this.lastFocusedSurface = surface;
         }
         await vscode.commands.executeCommand(
           'setContext',
@@ -601,14 +1015,14 @@ export class TerminalController implements vscode.Disposable {
         this.openEditorTerminal();
         break;
       case 'restartSession':
-        if (entry.sessionIds.includes(msg.sessionId)) {
-          this.restartSession(entry, msg.sessionId);
+        if (surface.sessionIds.includes(msg.sessionId)) {
+          this.restartSession(surface, msg.sessionId);
         }
         break;
       case 'runnerStart': {
         const settings = readTerminalSettings();
-        const active = entry.activeSessionId
-          ? this.sessions.get(entry.activeSessionId)
+        const active = surface.activeSessionId
+          ? this.sessions.get(surface.activeSessionId)
           : undefined;
         const fallbackCwd =
           active?.currentCwd ||
@@ -621,15 +1035,15 @@ export class TerminalController implements vscode.Disposable {
           fallbackCwd,
           settings
         );
-        entry.panel.webview.postMessage({
+        postToSurface(surface, {
           type: 'runnerSnapshot',
           runnerId,
           snapshot,
-        } satisfies ExtToWebviewMessage);
-        entry.panel.webview.postMessage({
+        });
+        postToSurface(surface, {
           type: 'openRunnerModal',
           runnerId,
-        } satisfies ExtToWebviewMessage);
+        });
         break;
       }
       case 'runnerStop':
@@ -637,8 +1051,8 @@ export class TerminalController implements vscode.Disposable {
         break;
       case 'runnerRestart': {
         const settings = readTerminalSettings();
-        const active = entry.activeSessionId
-          ? this.sessions.get(entry.activeSessionId)
+        const active = surface.activeSessionId
+          ? this.sessions.get(surface.activeSessionId)
           : undefined;
         const fallbackCwd =
           active?.currentCwd ||
@@ -651,11 +1065,11 @@ export class TerminalController implements vscode.Disposable {
           fallbackCwd,
           settings
         );
-        entry.panel.webview.postMessage({
+        postToSurface(surface, {
           type: 'runnerSnapshot',
           runnerId,
           snapshot,
-        } satisfies ExtToWebviewMessage);
+        });
         break;
       }
       case 'runnerInput':
@@ -667,44 +1081,82 @@ export class TerminalController implements vscode.Disposable {
       case 'runnerFocus': {
         const snapshot = this.runnerManager.getSnapshot(msg.runnerId);
         if (snapshot) {
-          entry.panel.webview.postMessage({
+          postToSurface(surface, {
             type: 'runnerSnapshot',
             runnerId: msg.runnerId,
             snapshot,
-          } satisfies ExtToWebviewMessage);
+          });
         }
-        entry.panel.webview.postMessage({
+        postToSurface(surface, {
           type: 'openRunnerModal',
           runnerId: msg.runnerId,
-        } satisfies ExtToWebviewMessage);
+        });
         break;
       }
     }
   }
 
+  private persistSharedSettings(settings: TerminalSettings): void {
+    const sharedPath = getSharedConfigPath();
+    this.ignoreSharedPollUntil = Date.now() + 1500;
+    saveSharedSettings(settings, sharedPath);
+    try {
+      if (fs.existsSync(sharedPath)) {
+        this.lastSharedMtimeMs = fs.statSync(sharedPath).mtimeMs;
+        this.lastSharedRaw = fs.readFileSync(sharedPath, 'utf8');
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  private maybeShowVsCodeNotification(
+    level: 'info' | 'success' | 'warning' | 'error',
+    title: string,
+    body: string,
+    url?: string
+  ): void {
+    if (vscode.window.state.focused) {
+      return;
+    }
+    const text = `${title} — ${body}`;
+    if (level === 'error' || level === 'warning') {
+      void vscode.window.showWarningMessage(text);
+    } else if (url) {
+      void vscode.window.showInformationMessage(text, 'Open URL').then((choice) => {
+        if (choice === 'Open URL') {
+          void vscode.env.openExternal(vscode.Uri.parse(url));
+        }
+      });
+    } else {
+      void vscode.window.showInformationMessage(text);
+    }
+  }
+
   private async openWorkspaceFile(
-    entry: EditorTabEntry,
+    surface: HostSurface,
     rawPath: string,
     line?: number,
     column?: number
   ): Promise<void> {
+    const expandedPath = expandTildePath(rawPath);
     let resolvedPath: string | undefined;
-    if (path.isAbsolute(rawPath)) {
-      resolvedPath = path.resolve(rawPath);
+    if (path.isAbsolute(expandedPath)) {
+      resolvedPath = path.resolve(expandedPath);
     } else {
-      const activeCwd = entry.activeSessionId
-        ? this.sessions.get(entry.activeSessionId)?.currentCwd
+      const activeCwd = surface.activeSessionId
+        ? this.sessions.get(surface.activeSessionId)?.currentCwd
         : undefined;
       const root =
         vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || activeCwd;
       if (activeCwd) {
-        const cwdCandidate = path.resolve(activeCwd, rawPath);
+        const cwdCandidate = path.resolve(activeCwd, expandedPath);
         if (fs.existsSync(cwdCandidate)) {
           resolvedPath = cwdCandidate;
         }
       }
       if (!resolvedPath && root) {
-        resolvedPath = path.resolve(root, rawPath);
+        resolvedPath = path.resolve(root, expandedPath);
       }
     }
     if (!resolvedPath) {
@@ -721,10 +1173,10 @@ export class TerminalController implements vscode.Disposable {
 
     if (stat.isDirectory()) {
       const listing = await listDirectory(resolvedPath);
-      entry.panel.webview.postMessage({
+      postToSurface(surface, {
         type: 'explorerListing',
         listing,
-      } satisfies ExtToWebviewMessage);
+      });
       return;
     }
 

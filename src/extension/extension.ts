@@ -12,13 +12,35 @@ export function activate(context: vscode.ExtensionContext): void {
     controller.onDidChangeSessions(() => sidebarProvider.refresh())
   );
   context.subscriptions.push(
-    vscode.window.registerTreeDataProvider('rtlTerminal.sidebarView', sidebarProvider)
+    vscode.window.registerTreeDataProvider('rtlTerminal.sidebarView', sidebarProvider),
+    vscode.window.registerWebviewViewProvider('rtlTerminal.bottomView', controller, {
+      webviewOptions: { retainContextWhenHidden: true },
+    })
   );
 
   context.subscriptions.push(
     vscode.commands.registerCommand('rtlTerminal.openEditor', () => {
       controller.openEditorTerminal();
     }),
+    vscode.commands.registerCommand('rtlTerminal.openBottomPanel', () => {
+      controller.openBottomTerminal();
+    }),
+    vscode.commands.registerCommand(
+      'rtlTerminal.moveToBottomPanel',
+      (node?: SidebarNode) => {
+        const sid =
+          node && node.kind === 'session' ? node.sessionId : undefined;
+        controller.moveSessionSurface(sid, 'panel');
+      }
+    ),
+    vscode.commands.registerCommand(
+      'rtlTerminal.moveToMainArea',
+      (node?: SidebarNode) => {
+        const sid =
+          node && node.kind === 'session' ? node.sessionId : undefined;
+        controller.moveSessionSurface(sid, 'editor');
+      }
+    ),
     vscode.commands.registerCommand(
       'rtlTerminal.openShellProfile',
       (profileId?: ShellProfileId) => {

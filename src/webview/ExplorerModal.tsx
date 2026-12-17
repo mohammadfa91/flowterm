@@ -40,10 +40,12 @@ export const ExplorerModal: React.FC<ExplorerModalProps> = ({
   onClose,
 }) => {
   const [filterText, setFilterText] = useState('');
+  const [pathInput, setPathInput] = useState(listing.dirPath);
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
 
   useEffect(() => {
     setFilterText('');
+    setPathInput(listing.dirPath);
   }, [listing.dirPath]);
 
   useEffect(() => {
@@ -112,6 +114,14 @@ export const ExplorerModal: React.FC<ExplorerModalProps> = ({
             >
               ↻
             </button>
+            <button
+              type="button"
+              className="rtl-icon-btn"
+              title="Go to ~/ (Home / User folder)"
+              onClick={() => onNavigate('~/')}
+            >
+              ~
+            </button>
             <div className="rtl-breadcrumbs" dir="ltr">
               {listing.breadcrumbs.map((crumb, idx) => (
                 <React.Fragment key={crumb.path}>
@@ -140,6 +150,29 @@ export const ExplorerModal: React.FC<ExplorerModalProps> = ({
             ×
           </button>
         </div>
+
+        {/* Direct Path Bar (supports ~/ for Documents on Windows or Home on Linux) */}
+        <form
+          className="rtl-explorer-pathbar"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const target = pathInput.trim();
+            if (target) {
+              onNavigate(target);
+            }
+          }}
+        >
+          <input
+            className="rtl-text-input rtl-explorer-path-input"
+            dir="ltr"
+            placeholder="Enter path (supports ~/...)"
+            value={pathInput}
+            onChange={(e) => setPathInput(e.target.value)}
+          />
+          <button type="submit" className="rtl-icon-btn" title="Open path">
+            Go
+          </button>
+        </form>
 
         {/* Folder Actions & Filter */}
         <div className="rtl-explorer-actions">

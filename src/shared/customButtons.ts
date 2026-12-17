@@ -110,6 +110,29 @@ export function sanitizeCustomButtons(raw: unknown): CustomCommandButton[] {
 /**
  * Picks dark or white text based on WCAG relative luminance of a hex background.
  */
+export function reorderCustomButtons<T>(
+  items: readonly T[],
+  fromIndex: number,
+  toIndex: number
+): T[] {
+  if (
+    fromIndex === toIndex ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= items.length ||
+    toIndex >= items.length
+  ) {
+    return [...items];
+  }
+  const next = [...items];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
+}
+
+/**
+ * Picks dark or white text based on WCAG relative luminance of a hex background.
+ */
 export function getContrastTextColor(hexColor: string): '#111111' | '#ffffff' {
   const hex = sanitizeColor(hexColor);
   const r = parseInt(hex.slice(1, 3), 16) / 255;

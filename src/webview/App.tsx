@@ -2,17 +2,25 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
+  filterButtonsForProfile,
+  matchAppAutoProfile,
+  PerTabViewOverride,
+  resolveEffectivePaneSettings,
+} from '../shared/appProfiles';
+import {
+  AppAutoProfile,
   CustomButtonMode,
   CustomCommandButton,
   DirectoryListing,
   DirectionMode,
   ExtToWebviewMessage,
+  HostSurfaceKind,
   InputMode,
-  RenderedLine,
   RunnerStateSummary,
   SessionMeta,
   ShellProfileInfo,
   TerminalSettings,
+  ToastLevel,
   WebviewToExtMessage,
 } from '../shared/protocol';
 import {
@@ -23,32 +31,42 @@ import {
   formatButtonCommand,
   getButtonId,
   getContrastTextColor,
+  reorderCustomButtons,
   sanitizeColor,
 } from '../shared/customButtons';
 import {
   extractPathsFromUriList,
   formatDroppedPaths,
 } from '../shared/dragDrop';
+import { AppProfilesModal } from './AppProfilesModal';
 import { ExplorerModal } from './ExplorerModal';
-import { mapKeyEventToPtySequence } from './keyMapper';
+import {
+  mapKeyEventToPtySequence,
+  matchesCtrlKeyLetter,
+} from './keyMapper';
 import { RunnerBufferState, RunnerModal } from './RunnerModal';
-import { TerminalLineView } from './TerminalLineView';
+import {
+  collectSessionIds,
+  containsSessionId,
+  countPanes,
+  PaneNode,
+  reconcileTabsWithSessions,
+  SplitDirection,
+  TabLayout,
+  updateSplitRatio,
+} from './splitLayout';
+import { SessionViewState, TerminalPaneView } from './TerminalPaneView';
 import { getTerminalTransport } from './transport';
-import { computeVirtualWindow } from './virtualWindow';
 
 const transport = getTerminalTransport();
 
-interface SessionViewState {
-  committedLines: RenderedLine[];
-  viewportLines: RenderedLine[];
-  cursorX: number;
-  cursorY: number;
-  cursorVisible: boolean;
-  bracketedPasteMode: boolean;
-  isAlternateScreen: boolean;
-  cols: number;
-  rows: number;
-  exitCode?: number;
+interface UiToastItem {
+  id: number;
+  level: ToastLevel;
+  title: string;
+  body: string;
+  url?: string;
+  sessionId?: string;
 }
 
 const RECOMMENDED_CODE_FONTS = [
@@ -78,7 +96,10 @@ const DEFAULT_SETTINGS: TerminalSettings = {
   forceUtf8OnWindows: true,
   bidiIsolateTokens: true,
   scrollbackLines: 5000,
+  toastOnLongCommandSec: 10,
+  toastOnRunnerEvents: true,
   customButtons: [],
+  appProfiles: [],
 };
 
 function cycleDirection(current: DirectionMode): DirectionMode {
@@ -91,13 +112,21 @@ export const App: React.FC = () => {
   const [settings, setSettings] = useState<TerminalSettings>(DEFAULT_SETTINGS);
   const [profiles, setProfiles] = useState<ShellProfileInfo[]>([]);
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
+  const [tabs, setTabs] = useState<TabLayout[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [surfaceKind, setSurfaceKind] = useState<HostSurfaceKind>(
+    transport.hostKind === 'desktop' ? 'desktop' : 'editor'
+  );
   const [sessionBuffers, setSessionBuffers] = useState<
     Record<string, SessionViewState>
   >({});
 
-  const [directionMode, setDirectionMode] = useState<DirectionMode>('auto');
-  const [inputMode, setInputMode] = useState<InputMode>('direct');
+  const [perTabOverrides, setPerTabOverrides] = useState<
+    Record<string, PerTabViewOverride>
+  >({});
+  const [settledProcBySession, setSettledProcBySession] = useState<
+    Record<string, { proc?: string; cwd?: string }>
+  >({});
   const [composerDir, setComposerDir] = useState<DirectionMode>('auto');
   const [composerText, setComposerText] = useState('');
   const [composerHistory, setComposerHistory] = useState<string[]>([]);
@@ -105,6 +134,7 @@ export const App: React.FC = () => {
 
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [showStyleMenu, setShowStyleMenu] = useState(false);
+  const [showAppProfilesModal, setShowAppProfilesModal] = useState(false);
   const [installedFonts, setInstalledFonts] = useState<string[]>([
     'Vazirmatn',
     'Cascadia Code',
@@ -125,50 +155,146 @@ export const App: React.FC = () => {
   const [runnerBuffers, setRunnerBuffers] = useState<
     Record<string, RunnerBufferState>
   >({});
+  const [draggedBtnIdx, setDraggedBtnIdx] = useState<number | null>(null);
+  const [dragOverBtnIdx, setDragOverBtnIdx] = useState<number | null>(null);
+  const [copiedNotice, setCopiedNotice] = useState(false);
+  const [focusedLineCount, setFocusedLineCount] = useState(0);
+  const [toasts, setToasts] = useState<UiToastItem[]>([]);
   const [activeRunnerModalId, setActiveRunnerModalId] = useState<string | null>(
     null
   );
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
-  const [isAutoScroll, setIsAutoScroll] = useState(true);
-  const [scrollTop, setScrollTop] = useState(0);
-  const [viewportHeight, setViewportHeight] = useState(600);
   const [explorerListing, setExplorerListing] =
     useState<DirectoryListing | null>(null);
   const [isWindowMaximized, setIsWindowMaximized] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
 
-  const viewportRef = useRef<HTMLDivElement | null>(null);
   const hiddenImeRef = useRef<HTMLTextAreaElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const activeSessionRef = useRef<string | null>(null);
   const isComposingRef = useRef(false);
-  const lastSentSizeRef = useRef<{ cols: number; rows: number } | null>(null);
-  const scrollRafRef = useRef<number | null>(null);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSplitRef = useRef<{
+    targetSessionId: string;
+    direction: SplitDirection;
+  } | null>(null);
+  const toastSeqRef = useRef(1);
   const insertDroppedPathsRef = useRef<(paths: string[]) => void>(() => {});
 
   activeSessionRef.current = activeSessionId;
+
+  const activeSessionMeta = useMemo(
+    () => sessions.find((s) => s.sessionId === activeSessionId),
+    [sessions, activeSessionId]
+  );
 
   const activeBuffer = activeSessionId
     ? sessionBuffers[activeSessionId]
     : undefined;
 
+  // Anti-flicker settle debounce for foreground app auto-profiles
+  useEffect(() => {
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    for (const s of sessions) {
+      const proc = s.activeProcess ?? s.shellLabel;
+      const cwd = s.cwd;
+      const prev = settledProcBySession[s.sessionId];
+      if (!prev) {
+        setSettledProcBySession((cur) => ({
+          ...cur,
+          [s.sessionId]: { proc, cwd },
+        }));
+      } else if (prev.proc !== proc || prev.cwd !== cwd) {
+        const buf = sessionBuffers[s.sessionId];
+        if (buf?.isAlternateScreen) {
+          setSettledProcBySession((cur) => ({
+            ...cur,
+            [s.sessionId]: { proc, cwd },
+          }));
+        } else {
+          const sid = s.sessionId;
+          timers.push(
+            setTimeout(() => {
+              setSettledProcBySession((cur) => ({
+                ...cur,
+                [sid]: { proc, cwd },
+              }));
+            }, 180)
+          );
+        }
+      }
+    }
+    return () => {
+      for (const t of timers) {
+        clearTimeout(t);
+      }
+    };
+  }, [sessions, sessionBuffers, settledProcBySession]);
+
+  const getEffectiveForSession = useCallback(
+    (sessionId: string | null) => {
+      if (!sessionId) {
+        return resolveEffectivePaneSettings(settings, null, undefined);
+      }
+      const meta = sessions.find((s) => s.sessionId === sessionId);
+      const settled = settledProcBySession[sessionId];
+      const matchedProfile = matchAppAutoProfile(
+        settings.appProfiles,
+        settled?.proc ?? meta?.activeProcess,
+        settled?.cwd ?? meta?.cwd
+      );
+      return resolveEffectivePaneSettings(
+        settings,
+        matchedProfile,
+        perTabOverrides[sessionId]
+      );
+    },
+    [perTabOverrides, sessions, settledProcBySession, settings]
+  );
+
+  const focusedEffective = useMemo(
+    () => getEffectiveForSession(activeSessionId),
+    [activeSessionId, getEffectiveForSession]
+  );
+
+  const directionMode = focusedEffective.directionMode;
   const effectiveInputMode: InputMode = activeBuffer?.isAlternateScreen
     ? 'direct'
-    : inputMode;
+    : focusedEffective.inputMode;
 
-  // Apply typography CSS variables + dynamic unicode-range Persian font dynamically
+  const setFocusedPaneOverride = useCallback(
+    (patch: PerTabViewOverride) => {
+      const sid = activeSessionRef.current;
+      if (!sid) {
+        return;
+      }
+      setPerTabOverrides((prev) => ({
+        ...prev,
+        [sid]: { ...prev[sid], ...patch },
+      }));
+    },
+    []
+  );
+
+  // Apply dynamic unicode-range Persian font + base CSS variables from active effective profile
   useEffect(() => {
     const root = document.documentElement;
-    root.style.setProperty('--rtl-persian-font', settings.persianFontFamily);
-    root.style.setProperty('--rtl-mono-font', settings.monoFontFamily);
-    root.style.setProperty('--rtl-font-size', `${settings.fontSize}px`);
-    root.style.setProperty('--rtl-line-height', String(settings.lineHeight));
+    root.style.setProperty(
+      '--rtl-persian-font',
+      focusedEffective.persianFontFamily
+    );
+    root.style.setProperty('--rtl-mono-font', focusedEffective.monoFontFamily);
+    root.style.setProperty('--rtl-font-size', `${focusedEffective.fontSize}px`);
+    root.style.setProperty(
+      '--rtl-line-height',
+      String(focusedEffective.lineHeight)
+    );
 
     const primaryPersian = extractPrimaryFontName(
-      settings.persianFontFamily
+      focusedEffective.persianFontFamily
     ).replace(/["\\]/g, '');
     let styleEl = document.getElementById(
       'rtl-dynamic-persian-font'
@@ -189,22 +315,47 @@ export const App: React.FC = () => {
           `@font-face { font-family: "RTL User Persian"; font-style: normal; font-weight: ${w}; src: ${localSources}; unicode-range: ${range}; }`
       )
       .join('\n');
-  }, [settings]);
+  }, [
+    focusedEffective.persianFontFamily,
+    focusedEffective.monoFontFamily,
+    focusedEffective.fontSize,
+    focusedEffective.lineHeight,
+  ]);
 
   // Extension host message bridge
   useEffect(() => {
     const onMessage = (msg: ExtToWebviewMessage) => {
       switch (msg.type) {
         case 'init':
+          if (msg.surfaceKind) {
+            setSurfaceKind(msg.surfaceKind);
+          }
           setSettings(msg.settings);
-          setDirectionMode(msg.settings.defaultDirection);
-          setInputMode(msg.settings.defaultInputMode);
           setProfiles(msg.profiles);
           setSessions(msg.sessions);
+          setTabs((prev) =>
+            reconcileTabsWithSessions(
+              prev,
+              msg.sessions.map((s) => s.sessionId),
+              null
+            )
+          );
           setActiveSessionId(msg.activeSessionId);
           break;
         case 'sessionsChanged':
+          if (msg.surfaceKind) {
+            setSurfaceKind(msg.surfaceKind);
+          }
           setSessions(msg.sessions);
+          setTabs((prev) => {
+            const split = pendingSplitRef.current;
+            pendingSplitRef.current = null;
+            return reconcileTabsWithSessions(
+              prev,
+              msg.sessions.map((s) => s.sessionId),
+              split
+            );
+          });
           setActiveSessionId(msg.activeSessionId);
           break;
         case 'settingsUpdated':
@@ -226,6 +377,20 @@ export const App: React.FC = () => {
               exitCode: msg.snapshot.exitCode,
             },
           }));
+          if (msg.snapshot.activeProcess || msg.snapshot.cwd) {
+            setSessions((prev) =>
+              prev.map((s) =>
+                s.sessionId === msg.snapshot.sessionId
+                  ? {
+                      ...s,
+                      activeProcess:
+                        msg.snapshot.activeProcess ?? s.activeProcess,
+                      cwd: msg.snapshot.cwd ?? s.cwd,
+                    }
+                  : s
+              )
+            );
+          }
           break;
         case 'committedAppend':
           setSessionBuffers((prev) => {
@@ -285,7 +450,16 @@ export const App: React.FC = () => {
         case 'sessionTitleChanged':
           setSessions((prev) =>
             prev.map((s) =>
-              s.sessionId === msg.sessionId ? { ...s, title: msg.title } : s
+              s.sessionId === msg.sessionId
+                ? {
+                    ...s,
+                    title: msg.title,
+                    ...(msg.cwd ? { cwd: msg.cwd } : {}),
+                    ...(msg.activeProcess
+                      ? { activeProcess: msg.activeProcess }
+                      : {}),
+                  }
+                : s
             )
           );
           break;
@@ -303,12 +477,51 @@ export const App: React.FC = () => {
             };
           });
           break;
-        case 'cycleDirection':
-          setDirectionMode((d) => cycleDirection(d));
+        case 'cycleDirection': {
+          const sid = activeSessionRef.current;
+          if (sid) {
+            setPerTabOverrides((prev) => {
+              const cur = prev[sid]?.directionMode ?? 'auto';
+              return {
+                ...prev,
+                [sid]: { ...prev[sid], directionMode: cycleDirection(cur) },
+              };
+            });
+          }
           break;
-        case 'toggleInputMode':
-          setInputMode((m) => (m === 'direct' ? 'composer' : 'direct'));
+        }
+        case 'toggleInputMode': {
+          const sid = activeSessionRef.current;
+          if (sid) {
+            setPerTabOverrides((prev) => {
+              const cur = prev[sid]?.inputMode ?? 'direct';
+              return {
+                ...prev,
+                [sid]: {
+                  ...prev[sid],
+                  inputMode: cur === 'direct' ? 'composer' : 'direct',
+                },
+              };
+            });
+          }
           break;
+        }
+        case 'toastNotification': {
+          const id = toastSeqRef.current++;
+          const item: UiToastItem = {
+            id,
+            level: msg.level,
+            title: msg.title,
+            body: msg.body,
+            url: msg.url,
+            sessionId: msg.sessionId,
+          };
+          setToasts((prev) => [...prev.slice(-3), item]);
+          setTimeout(() => {
+            setToasts((prev) => prev.filter((t) => t.id !== id));
+          }, 4500);
+          break;
+        }
         case 'explorerListing':
           setExplorerListing(msg.listing);
           break;
@@ -392,84 +605,6 @@ export const App: React.FC = () => {
     return unsubscribe;
   }, []);
 
-  // Measure viewport and notify PTY resize (debounced to avoid scrollbar/TUI loops)
-  useEffect(() => {
-    const el = viewportRef.current;
-    if (!el || !activeSessionId) {
-      return;
-    }
-
-    lastSentSizeRef.current = null;
-    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const sendResize = () => {
-      if (document.hidden || el.clientWidth < 80 || el.clientHeight < 60) {
-        return;
-      }
-      const width = Math.max(200, el.clientWidth - 28);
-      const height = Math.max(120, el.clientHeight - 28);
-      setViewportHeight(el.clientHeight || 600);
-      const charWidth = Math.max(7, settings.fontSize * 0.6);
-      const rowHeight = Math.max(
-        14,
-        Math.ceil(settings.fontSize * Math.max(1.05, settings.lineHeight))
-      );
-      const cols = Math.floor(width / charWidth);
-      const rows = Math.floor(height / rowHeight);
-      const prev = lastSentSizeRef.current;
-      if (prev && prev.cols === cols && prev.rows === rows) {
-        return;
-      }
-      if (activeSessionRef.current) {
-        lastSentSizeRef.current = { cols, rows };
-        transport.postMessage({
-          type: 'resize',
-          sessionId: activeSessionRef.current,
-          cols,
-          rows,
-        });
-      }
-    };
-
-    const onVisibilityChange = () => {
-      if (!document.hidden) {
-        sendResize();
-      }
-    };
-
-    sendResize();
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    const ro = new ResizeObserver(() => {
-      if (resizeTimer) {
-        clearTimeout(resizeTimer);
-      }
-      resizeTimer = setTimeout(() => {
-        resizeTimer = null;
-        sendResize();
-      }, 120);
-    });
-    ro.observe(el);
-    return () => {
-      if (resizeTimer) {
-        clearTimeout(resizeTimer);
-      }
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      ro.disconnect();
-    };
-  }, [activeSessionId, settings.fontSize, settings.lineHeight]);
-
-  // Auto-scroll to bottom on new output when pinned
-  useEffect(() => {
-    const el = viewportRef.current;
-    if (el && isAutoScroll) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [
-    isAutoScroll,
-    activeBuffer?.committedLines.length,
-    activeBuffer?.viewportLines,
-  ]);
-
   const focusTerminalInput = useCallback(() => {
     if (effectiveInputMode === 'composer') {
       composerRef.current?.focus();
@@ -494,22 +629,31 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  // Re-focus terminal input when window regains focus (helps WebView2 on Windows)
+  // Re-focus terminal input + track window focus state for desktop OS notifications
   useEffect(() => {
     const onWinFocus = () => {
+      transport.postMessage({ type: 'setFocusContext', focused: true });
       if (
         !activeRunnerModalId &&
         !explorerListing &&
         !showSearch &&
         !showButtonsMenu &&
         !showStyleMenu &&
-        !showProfileMenu
+        !showProfileMenu &&
+        !showAppProfilesModal
       ) {
         focusTerminalInput();
       }
     };
+    const onWinBlur = () => {
+      transport.postMessage({ type: 'setFocusContext', focused: false });
+    };
     window.addEventListener('focus', onWinFocus);
-    return () => window.removeEventListener('focus', onWinFocus);
+    window.addEventListener('blur', onWinBlur);
+    return () => {
+      window.removeEventListener('focus', onWinFocus);
+      window.removeEventListener('blur', onWinBlur);
+    };
   }, [
     activeRunnerModalId,
     explorerListing,
@@ -517,6 +661,7 @@ export const App: React.FC = () => {
     showButtonsMenu,
     showStyleMenu,
     showProfileMenu,
+    showAppProfilesModal,
     focusTerminalInput,
   ]);
 
@@ -529,12 +674,27 @@ export const App: React.FC = () => {
       showSearch ||
       showButtonsMenu ||
       showStyleMenu ||
-      showProfileMenu
+      showProfileMenu ||
+      showAppProfilesModal
     ) {
       return;
     }
 
     const onWinKeyDown = (e: KeyboardEvent) => {
+      // Never move focus into hiddenImeRef on bare modifier keys (e.g. pressing Ctrl
+      // before C) — focusing the textarea clears highlighted terminal text.
+      if (
+        e.key === 'Control' ||
+        e.key === 'Shift' ||
+        e.key === 'Alt' ||
+        e.key === 'Meta' ||
+        e.key === 'AltGraph' ||
+        e.key === 'CapsLock' ||
+        e.key === 'NumLock' ||
+        e.key === 'ScrollLock'
+      ) {
+        return;
+      }
       if (e.target === hiddenImeRef.current) {
         return;
       }
@@ -554,38 +714,58 @@ export const App: React.FC = () => {
         }
       }
 
-      if (e.ctrlKey && e.key.toLowerCase() === 'f') {
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && matchesCtrlKeyLetter(e, 'f')) {
         e.preventDefault();
         setShowSearch(true);
         setTimeout(() => searchInputRef.current?.focus(), 10);
         return;
       }
-      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'd') {
+      if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && matchesCtrlKeyLetter(e, 'd')) {
         e.preventDefault();
-        setDirectionMode((d) => cycleDirection(d));
+        setFocusedPaneOverride({ directionMode: cycleDirection(directionMode) });
         return;
       }
-      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'i') {
+      if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && matchesCtrlKeyLetter(e, 'i')) {
         e.preventDefault();
-        setInputMode((m) => (m === 'direct' ? 'composer' : 'direct'));
+        setFocusedPaneOverride({
+          inputMode: effectiveInputMode === 'direct' ? 'composer' : 'direct',
+        });
         return;
       }
 
-      if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'c') {
-        const sel = window.getSelection()?.toString() || '';
+      if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && matchesCtrlKeyLetter(e, 'c')) {
+        const selObj = window.getSelection();
+        const sel = selObj?.toString() || '';
         if (sel.length > 0) {
           e.preventDefault();
-          void transport.writeClipboard(sel);
+          e.stopPropagation();
+          triggerCopyWithToast(sel);
+          selObj?.removeAllRanges();
+          hiddenImeRef.current?.focus();
+        }
+        return;
+      }
+
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && matchesCtrlKeyLetter(e, 'c')) {
+        const selObj = window.getSelection();
+        const sel = selObj?.toString() || '';
+        if (sel.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          triggerCopyWithToast(sel);
+          selObj?.removeAllRanges();
+          hiddenImeRef.current?.focus();
           return;
         }
         e.preventDefault();
+        e.stopPropagation();
         hiddenImeRef.current?.focus();
         sendToPty('\x03');
         return;
       }
 
       if (
-        (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'v') ||
+        (e.ctrlKey && !e.altKey && !e.metaKey && matchesCtrlKeyLetter(e, 'v')) ||
         (e.shiftKey && e.key === 'Insert')
       ) {
         hiddenImeRef.current?.focus();
@@ -593,7 +773,11 @@ export const App: React.FC = () => {
       }
 
       hiddenImeRef.current?.focus();
-      const seq = mapKeyEventToPtySequence(e);
+      const curMeta = sessions.find((s) => s.sessionId === activeSessionRef.current);
+      const seq = mapKeyEventToPtySequence(e, {
+        isWindowsConpty: isSessionWindowsConpty(curMeta),
+        bracketedPasteMode: Boolean(activeBuffer?.bracketedPasteMode),
+      });
       if (seq !== null) {
         e.preventDefault();
         sendToPty(seq);
@@ -610,7 +794,12 @@ export const App: React.FC = () => {
     showButtonsMenu,
     showStyleMenu,
     showProfileMenu,
+    showAppProfilesModal,
+    sessions,
+    directionMode,
+    activeBuffer?.bracketedPasteMode,
     sendToPty,
+    setFocusedPaneOverride,
   ]);
 
   const handleOpenFile = useCallback(
@@ -653,143 +842,69 @@ export const App: React.FC = () => {
     return indices;
   }, [allLines, searchQuery]);
 
-  const activeMatchLineIndex =
-    matchingLineIndices.length > 0
-      ? matchingLineIndices[
-          ((activeMatchIdx % matchingLineIndices.length) +
-            matchingLineIndices.length) %
-            matchingLineIndices.length
-        ]
-      : -1;
-
-  const estimatedRowHeight = Math.max(
-    14,
-    Math.ceil(settings.fontSize * Math.max(1.1, settings.lineHeight))
-  );
-
-  const virtualRange = useMemo(
-    () =>
-      computeVirtualWindow({
-        totalCount: allLines.length,
-        scrollTop,
-        viewportHeight,
-        estimatedRowHeight,
-        isPinnedBottom: isAutoScroll,
-      }),
-    [
-      allLines.length,
-      scrollTop,
-      viewportHeight,
-      estimatedRowHeight,
-      isAutoScroll,
-    ]
-  );
-
-  const visibleSlice = useMemo(() => {
-    if (virtualRange.endIdx < virtualRange.startIdx) {
-      return [];
-    }
-    return allLines.slice(virtualRange.startIdx, virtualRange.endIdx + 1);
-  }, [allLines, virtualRange.startIdx, virtualRange.endIdx]);
-
-  useEffect(() => {
-    const el = viewportRef.current;
-    if (activeMatchLineIndex < 0 || !el) {
-      return;
-    }
-    const node = el.querySelector(`[data-line-idx="${activeMatchLineIndex}"]`);
-    if (node instanceof HTMLElement) {
-      node.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      return;
-    }
-    // Match sits outside the virtualized slice: jump near it first so it mounts.
-    const approxTop = Math.max(
-      0,
-      activeMatchLineIndex * estimatedRowHeight - viewportHeight / 2
-    );
-    setIsAutoScroll(false);
-    el.scrollTop = approxTop;
-    setScrollTop(approxTop);
-  }, [activeMatchLineIndex, estimatedRowHeight, viewportHeight]);
-
-  const handleViewportMouseUp = () => {
-    if (effectiveInputMode !== 'direct') {
-      return;
-    }
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed) {
-      hiddenImeRef.current?.focus();
-    }
-  };
-
-  const handleViewportScroll = () => {
-    const el = viewportRef.current;
-    if (!el) {
-      return;
-    }
-    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setIsAutoScroll(distFromBottom < 28);
-    if (scrollRafRef.current === null) {
-      scrollRafRef.current = requestAnimationFrame(() => {
-        scrollRafRef.current = null;
-        if (viewportRef.current) {
-          setScrollTop(viewportRef.current.scrollTop);
-        }
-      });
-    }
-  };
-
   const handleDirectKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Global shortcuts inside terminal
-    if (e.ctrlKey && e.key.toLowerCase() === 'f') {
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && matchesCtrlKeyLetter(e, 'f')) {
       e.preventDefault();
       setShowSearch(true);
       setTimeout(() => searchInputRef.current?.focus(), 10);
       return;
     }
-    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'd') {
+    if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && matchesCtrlKeyLetter(e, 'd')) {
       e.preventDefault();
-      setDirectionMode((d) => cycleDirection(d));
+      setFocusedPaneOverride({ directionMode: cycleDirection(directionMode) });
       return;
     }
-    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'i') {
+    if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && matchesCtrlKeyLetter(e, 'i')) {
       e.preventDefault();
-      setInputMode((m) => (m === 'direct' ? 'composer' : 'direct'));
+      setFocusedPaneOverride({
+        inputMode: effectiveInputMode === 'direct' ? 'composer' : 'direct',
+      });
       return;
     }
 
     // Ctrl+C copies if text is selected; otherwise sends SIGINT (\x03)
-    if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'c') {
-      const sel = window.getSelection()?.toString() || '';
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && matchesCtrlKeyLetter(e, 'c')) {
+      const selObj = window.getSelection();
+      const sel = selObj?.toString() || '';
       if (sel.length > 0) {
         e.preventDefault();
-        void transport.writeClipboard(sel);
+        e.stopPropagation();
+        triggerCopyWithToast(sel);
+        selObj?.removeAllRanges();
         return;
       }
       e.preventDefault();
+      e.stopPropagation();
       sendToPty('\x03');
       return;
     }
 
     // Ctrl+Shift+C always copies selection
-    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'c') {
-      const sel = window.getSelection()?.toString() || '';
+    if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && matchesCtrlKeyLetter(e, 'c')) {
+      const selObj = window.getSelection();
+      const sel = selObj?.toString() || '';
       if (sel.length > 0) {
         e.preventDefault();
-        void transport.writeClipboard(sel);
+        e.stopPropagation();
+        triggerCopyWithToast(sel);
+        selObj?.removeAllRanges();
       }
       return;
     }
 
     // Let Ctrl+V / Shift+Insert paste trigger onPaste
     if (
-      (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'v') ||
+      (e.ctrlKey && !e.altKey && !e.metaKey && matchesCtrlKeyLetter(e, 'v')) ||
       (e.shiftKey && e.key === 'Insert')
     ) {
       return;
     }
 
-    const seq = mapKeyEventToPtySequence(e.nativeEvent);
+    const seq = mapKeyEventToPtySequence(e.nativeEvent, {
+      isWindowsConpty: isSessionWindowsConpty(activeSessionMeta),
+      bracketedPasteMode: Boolean(activeBuffer?.bracketedPasteMode),
+    });
     if (seq !== null) {
       e.preventDefault();
       sendToPty(seq);
@@ -841,20 +956,42 @@ export const App: React.FC = () => {
   const handleComposerKeyDown = (
     e: React.KeyboardEvent<HTMLTextAreaElement>
   ) => {
-    if (e.ctrlKey && e.key.toLowerCase() === 'f') {
+    if (
+      e.ctrlKey &&
+      !e.altKey &&
+      !e.shiftKey &&
+      !e.metaKey &&
+      matchesCtrlKeyLetter(e.nativeEvent, 'c')
+    ) {
+      const ta = e.currentTarget;
+      const hasTaSelection =
+        (ta.selectionStart ?? 0) !== (ta.selectionEnd ?? 0);
+      if (!hasTaSelection) {
+        const selObj = window.getSelection();
+        const winSel = selObj?.toString() || '';
+        if (winSel.length > 0) {
+          e.preventDefault();
+          triggerCopyWithToast(winSel);
+          selObj?.removeAllRanges();
+          return;
+        }
+      }
+      return;
+    }
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && matchesCtrlKeyLetter(e.nativeEvent, 'f')) {
       e.preventDefault();
       setShowSearch(true);
       setTimeout(() => searchInputRef.current?.focus(), 10);
       return;
     }
-    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'i') {
+    if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && matchesCtrlKeyLetter(e.nativeEvent, 'i')) {
       e.preventDefault();
-      setInputMode('direct');
+      setFocusedPaneOverride({ inputMode: 'direct' });
       return;
     }
-    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'd') {
+    if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && matchesCtrlKeyLetter(e.nativeEvent, 'd')) {
       e.preventDefault();
-      setDirectionMode((d) => cycleDirection(d));
+      setFocusedPaneOverride({ directionMode: cycleDirection(directionMode) });
       return;
     }
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -895,6 +1032,67 @@ export const App: React.FC = () => {
     []
   );
 
+  const triggerCopyWithToast = useCallback((text: string) => {
+    void transport.writeClipboard(text);
+    setCopiedNotice(true);
+    if (copiedTimerRef.current) {
+      clearTimeout(copiedTimerRef.current);
+    }
+    copiedTimerRef.current = setTimeout(() => {
+      copiedTimerRef.current = null;
+      setCopiedNotice(false);
+    }, 1200);
+  }, []);
+
+  const isSessionWindowsConpty = useCallback((meta: SessionMeta | undefined) => {
+    if (!meta) {
+      return navigator.userAgent.includes('Windows');
+    }
+    if (meta.profileId === 'powershell' || meta.profileId === 'pwsh' || meta.profileId === 'cmd') {
+      return true;
+    }
+    if (meta.profileId === 'auto') {
+      return (
+        navigator.userAgent.includes('Windows') ||
+        meta.shellLabel.toLowerCase().includes('powershell') ||
+        meta.shellLabel.toLowerCase().includes('cmd')
+      );
+    }
+    return false;
+  }, []);
+
+  const moveButtonOrder = useCallback(
+    (fromIdx: number, toIdx: number) => {
+      if (
+        fromIdx === toIdx ||
+        fromIdx < 0 ||
+        toIdx < 0 ||
+        fromIdx >= settings.customButtons.length ||
+        toIdx >= settings.customButtons.length
+      ) {
+        return;
+      }
+      const next = reorderCustomButtons(settings.customButtons, fromIdx, toIdx);
+      updateSetting('customButtons', next);
+      setEditingBtnIdx((cur) => {
+        if (cur === null) {
+          return null;
+        }
+        if (cur === fromIdx) {
+          return toIdx;
+        }
+        if (fromIdx < cur && cur <= toIdx) {
+          return cur - 1;
+        }
+        if (toIdx <= cur && cur < fromIdx) {
+          return cur + 1;
+        }
+        return cur;
+      });
+    },
+    [settings.customButtons, updateSetting]
+  );
+
   const handleShellKeyDownCapture = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.ctrlKey && !e.altKey && !e.metaKey) {
       if (e.key === '=' || e.key === '+') {
@@ -910,50 +1108,117 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleContextPaste = async () => {
-    try {
-      const text = await transport.readClipboard();
-      if (!text) {
+  const handleContextPaste = useCallback(
+    async (targetSessionId?: string) => {
+      try {
+        const text = await transport.readClipboard();
+        if (!text) {
+          return;
+        }
+        const sid = targetSessionId ?? activeSessionRef.current;
+        if (effectiveInputMode === 'composer') {
+          const ta = composerRef.current;
+          if (ta) {
+            const start = ta.selectionStart ?? ta.value.length;
+            const end = ta.selectionEnd ?? ta.value.length;
+            setComposerText((prev) => {
+              const s = Math.min(start, prev.length);
+              const e = Math.min(Math.max(end, s), prev.length);
+              return prev.slice(0, s) + text + prev.slice(e);
+            });
+            const nextCaret = start + text.length;
+            requestAnimationFrame(() => {
+              composerRef.current?.focus();
+              composerRef.current?.setSelectionRange(nextCaret, nextCaret);
+            });
+          } else {
+            setComposerText((prev) => prev + text);
+            composerRef.current?.focus();
+          }
+        } else if (sid) {
+          const targetBuf = sessionBuffers[sid];
+          const payload = text.includes('\n')
+            ? targetBuf?.bracketedPasteMode
+              ? `\x1b[200~${text}\x1b[201~`
+              : text.replace(/\r?\n/g, '\r')
+            : text;
+          transport.postMessage({ type: 'input', sessionId: sid, data: payload });
+          hiddenImeRef.current?.focus();
+        }
+      } catch {
+        // Clipboard read permission unavailable
+      }
+    },
+    [effectiveInputMode, sessionBuffers]
+  );
+
+  const handleFocusPane = useCallback((sid: string) => {
+    setTabs((prev) =>
+      prev.map((t) =>
+        containsSessionId(t.root, sid) ? { ...t, focusedSessionId: sid } : t
+      )
+    );
+    if (activeSessionRef.current !== sid) {
+      setActiveSessionId(sid);
+      transport.postMessage({ type: 'switchSession', sessionId: sid });
+    }
+  }, []);
+
+  const handleResizePane = useCallback(
+    (sid: string, cols: number, rows: number) => {
+      transport.postMessage({ type: 'resize', sessionId: sid, cols, rows });
+    },
+    []
+  );
+
+  const handleSplitPane = useCallback(
+    (targetSid: string, direction: SplitDirection) => {
+      const targetMeta = sessions.find((s) => s.sessionId === targetSid);
+      pendingSplitRef.current = { targetSessionId: targetSid, direction };
+      transport.postMessage({
+        type: 'createSession',
+        profileId: targetMeta?.profileId,
+      });
+    },
+    [sessions]
+  );
+
+  const handleClosePane = useCallback((sid: string) => {
+    transport.postMessage({ type: 'closeSession', sessionId: sid });
+  }, []);
+
+  const handleRestartSession = useCallback((sid: string) => {
+    transport.postMessage({ type: 'restartSession', sessionId: sid });
+  }, []);
+
+  const startSplitDrag = useCallback(
+    (splitId: string, direction: SplitDirection, e: React.MouseEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const container = e.currentTarget.parentElement;
+      if (!container) {
         return;
       }
-      if (effectiveInputMode === 'composer') {
-        const ta = composerRef.current;
-        if (ta) {
-          const start = ta.selectionStart ?? ta.value.length;
-          const end = ta.selectionEnd ?? ta.value.length;
-          setComposerText((prev) => {
-            const s = Math.min(start, prev.length);
-            const e = Math.min(Math.max(end, s), prev.length);
-            return prev.slice(0, s) + text + prev.slice(e);
-          });
-          const nextCaret = start + text.length;
-          requestAnimationFrame(() => {
-            composerRef.current?.focus();
-            composerRef.current?.setSelectionRange(nextCaret, nextCaret);
-          });
-        } else {
-          setComposerText((prev) => prev + text);
-          composerRef.current?.focus();
-        }
-      } else {
-        if (text.includes('\n')) {
-          if (activeBuffer?.bracketedPasteMode) {
-            sendToPty(`\x1b[200~${text}\x1b[201~`);
-          } else {
-            sendToPty(text.replace(/\r?\n/g, '\r'));
-          }
-        } else {
-          sendToPty(text);
-        }
-        hiddenImeRef.current?.focus();
-      }
-    } catch {
-      // Clipboard read permission unavailable
-    }
-  };
-
-  const activeSessionMeta = sessions.find(
-    (s) => s.sessionId === activeSessionId
+      const rect = container.getBoundingClientRect();
+      const onMove = (ev: MouseEvent) => {
+        const nextRatio =
+          direction === 'horizontal'
+            ? (ev.clientX - rect.left) / Math.max(1, rect.width)
+            : (ev.clientY - rect.top) / Math.max(1, rect.height);
+        setTabs((prev) =>
+          prev.map((tab) => ({
+            ...tab,
+            root: updateSplitRatio(tab.root, splitId, nextRatio),
+          }))
+        );
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    },
+    []
   );
 
   const insertDroppedPaths = useCallback(
@@ -1003,7 +1268,10 @@ export const App: React.FC = () => {
 
   // Desktop window state + native file/folder drag-and-drop bridge
   useEffect(() => {
-    if (transport.hostKind !== 'desktop') {
+    const hasTauri = Boolean(
+      (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
+    );
+    if (transport.hostKind !== 'desktop' || !hasTauri) {
       return;
     }
 
@@ -1075,11 +1343,14 @@ export const App: React.FC = () => {
 
   // Sync browser/WebView document title in desktop mode
   useEffect(() => {
-    if (transport.hostKind !== 'desktop') {
+    const hasTauri = Boolean(
+      (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
+    );
+    if (transport.hostKind !== 'desktop' || !hasTauri) {
       return;
     }
     const label = activeSessionMeta?.title;
-    document.title = label ? `${label} — RTL Terminal` : 'RTL Terminal';
+    document.title = label ? `${label} — FlowTerm` : 'FlowTerm';
   }, [activeSessionMeta?.title]);
 
   // Close open toolbar/dock popovers on outside click or Escape
@@ -1105,9 +1376,80 @@ export const App: React.FC = () => {
     };
   }, [showProfileMenu, showStyleMenu, showButtonsMenu]);
 
-  const committedCount = activeBuffer?.isAlternateScreen
-    ? 0
-    : activeBuffer?.committedLines.length ?? 0;
+  const activeTab = useMemo(() => {
+    if (activeSessionId) {
+      const found = tabs.find((t) => containsSessionId(t.root, activeSessionId));
+      if (found) {
+        return found;
+      }
+    }
+    return tabs[0] ?? null;
+  }, [activeSessionId, tabs]);
+
+  const activeTabPaneCount = activeTab ? countPanes(activeTab.root) : 0;
+
+  const renderPaneNode = (node: PaneNode, showHeader: boolean): React.ReactNode => {
+    if (node.kind === 'leaf') {
+      const sid = node.sessionId;
+      return (
+        <TerminalPaneView
+          key={sid}
+          sessionId={sid}
+          meta={sessions.find((s) => s.sessionId === sid)}
+          buffer={sessionBuffers[sid]}
+          effective={getEffectiveForSession(sid)}
+          isFocused={sid === activeSessionId}
+          showPaneHeader={showHeader}
+          searchQuery={searchQuery}
+          activeMatchIdx={activeMatchIdx}
+          onFocusPane={handleFocusPane}
+          onMouseUpEmpty={() => {
+            if (effectiveInputMode === 'direct') {
+              hiddenImeRef.current?.focus();
+            }
+          }}
+          onSplitPane={handleSplitPane}
+          onClosePane={handleClosePane}
+          onRestartSession={handleRestartSession}
+          onResizePane={handleResizePane}
+          onOpenFile={handleOpenFile}
+          onOpenExternal={handleOpenExternal}
+          onCopyText={triggerCopyWithToast}
+          onContextPaste={(targetSid) => {
+            void handleContextPaste(targetSid);
+          }}
+          onLineCountChange={(_, count) => setFocusedLineCount(count)}
+        />
+      );
+    }
+
+    const isHorizontal = node.direction === 'horizontal';
+    return (
+      <div
+        key={node.id}
+        className={`rtl-split-container ${
+          isHorizontal ? 'rtl-split-row' : 'rtl-split-col'
+        }`}
+      >
+        <div
+          className="rtl-split-child"
+          style={{ flex: `0 0 ${(node.ratio * 100).toFixed(2)}%` }}
+        >
+          {renderPaneNode(node.first, showHeader)}
+        </div>
+        <div
+          className={`rtl-split-sash ${
+            isHorizontal ? 'rtl-split-sash-v' : 'rtl-split-sash-h'
+          }`}
+          title="Drag to resize pane"
+          onMouseDown={(e) => startSplitDrag(node.id, node.direction, e)}
+        />
+        <div className="rtl-split-child rtl-split-child-grow">
+          {renderPaneNode(node.second, showHeader)}
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div
@@ -1127,6 +1469,9 @@ export const App: React.FC = () => {
         if (transport.hostKind !== 'vscode') {
           return;
         }
+        if (e.dataTransfer.types.includes('application/x-rtl-cmd-btn')) {
+          return;
+        }
         e.preventDefault();
         setIsDragOver(true);
       }}
@@ -1140,6 +1485,9 @@ export const App: React.FC = () => {
       }}
       onDrop={(e) => {
         if (transport.hostKind !== 'vscode') {
+          return;
+        }
+        if (e.dataTransfer.types.includes('application/x-rtl-cmd-btn')) {
           return;
         }
         e.preventDefault();
@@ -1202,7 +1550,7 @@ export const App: React.FC = () => {
                 />
               </svg>
             </span>
-            <span className="rtl-titlebar-brand">RTL Terminal</span>
+            <span className="rtl-titlebar-brand">FlowTerm</span>
             {activeSessionMeta?.title && (
               <>
                 <span className="rtl-titlebar-sep">—</span>
@@ -1290,42 +1638,127 @@ export const App: React.FC = () => {
       <div className="rtl-toolbar">
         <div className="rtl-tabs-area">
           <div className="rtl-tabs">
-            {sessions.map((s) => (
-              <div
-                key={s.sessionId}
-                title={s.title || s.shellLabel}
-                className={`rtl-tab ${
-                  s.sessionId === activeSessionId ? 'rtl-tab-active' : ''
-                }`}
-                onClick={() => {
-                  transport.postMessage({
-                    type: 'switchSession',
-                    sessionId: s.sessionId,
-                  });
-                  focusTerminalInput();
-                }}
-              >
-                <span className="rtl-tab-label">
-                  {s.title || s.shellLabel}
-                  {s.exited ? ' (exited)' : ''}
-                </span>
-                {sessions.length > 1 && (
-                  <span
-                    className="rtl-tab-close"
-                    title="Close session"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      transport.postMessage({
-                        type: 'closeSession',
-                        sessionId: s.sessionId,
-                      });
-                    }}
-                  >
-                    ×
+            {tabs.map((tab) => {
+              const tabSessionIds = collectSessionIds(tab.root);
+              const paneCount = tabSessionIds.length;
+              const focusSid = tab.focusedSessionId;
+              const tabMeta =
+                sessions.find((s) => s.sessionId === focusSid) ??
+                sessions.find((s) => tabSessionIds.includes(s.sessionId));
+              const isTabActive = activeTab?.tabId === tab.tabId;
+              const titleBase = tabMeta?.title || tabMeta?.shellLabel || 'Shell';
+
+              return (
+                <div
+                  key={tab.tabId}
+                  title={titleBase}
+                  className={`rtl-tab ${isTabActive ? 'rtl-tab-active' : ''}`}
+                  onClick={() => {
+                    transport.postMessage({
+                      type: 'switchSession',
+                      sessionId: focusSid,
+                    });
+                    focusTerminalInput();
+                  }}
+                >
+                  <span className="rtl-tab-label">
+                    {titleBase}
+                    {paneCount > 1 ? ` [${paneCount}]` : ''}
+                    {tabMeta?.exited ? ' (exited)' : ''}
                   </span>
-                )}
-              </div>
-            ))}
+                  {(surfaceKind === 'editor' || surfaceKind === 'panel') && (
+                    <button
+                      type="button"
+                      className="rtl-tab-dock"
+                      title={
+                        surfaceKind === 'editor'
+                          ? 'Switch terminal to Bottom Panel'
+                          : 'Switch terminal to Main Window'
+                      }
+                      aria-label={
+                        surfaceKind === 'editor'
+                          ? 'Switch terminal to Bottom Panel'
+                          : 'Switch terminal to Main Window'
+                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        transport.postMessage({
+                          type: 'moveSessionSurface',
+                          sessionId: focusSid,
+                          sessionIds: tabSessionIds,
+                          target: surfaceKind === 'editor' ? 'panel' : 'editor',
+                        });
+                      }}
+                    >
+                      {surfaceKind === 'editor' ? (
+                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+                          <rect
+                            x="2"
+                            y="2"
+                            width="12"
+                            height="12"
+                            rx="1.5"
+                            stroke="currentColor"
+                            strokeWidth="1.3"
+                          />
+                          <path
+                            d="M2.5 10.2H13.5"
+                            stroke="currentColor"
+                            strokeWidth="1.3"
+                          />
+                          <rect
+                            x="3"
+                            y="10.8"
+                            width="10"
+                            height="2.4"
+                            fill="currentColor"
+                            opacity="0.7"
+                          />
+                        </svg>
+                      ) : (
+                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+                          <rect
+                            x="2"
+                            y="2"
+                            width="12"
+                            height="12"
+                            rx="1.5"
+                            stroke="currentColor"
+                            strokeWidth="1.3"
+                          />
+                          <rect
+                            x="3.4"
+                            y="3.4"
+                            width="9.2"
+                            height="7"
+                            rx="0.6"
+                            fill="currentColor"
+                            opacity="0.6"
+                          />
+                        </svg>
+                      )}
+                    </button>
+                  )}
+                  {tabs.length > 1 && (
+                    <span
+                      className="rtl-tab-close"
+                      title="Close tab"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        for (const sid of tabSessionIds) {
+                          transport.postMessage({
+                            type: 'closeSession',
+                            sessionId: sid,
+                          });
+                        }
+                      }}
+                    >
+                      ×
+                    </span>
+                  )}
+                </div>
+              );
+            })}
           </div>
 
           <div className="rtl-dropdown-wrap rtl-shell-dropdown">
@@ -1377,8 +1810,8 @@ export const App: React.FC = () => {
         </div>
 
         <div className="rtl-controls">
-          {/* Direction mode selector */}
-          <div className="rtl-pill-group" title="Text Direction (Ctrl+Shift+D)">
+          {/* Direction mode selector (per-tab / pane override) */}
+          <div className="rtl-pill-group" title="Text Direction for active pane (Ctrl+Shift+D)">
             {(['auto', 'rtl', 'ltr'] as DirectionMode[]).map((mode) => (
               <button
                 key={mode}
@@ -1387,7 +1820,7 @@ export const App: React.FC = () => {
                   directionMode === mode ? 'rtl-pill-active' : ''
                 }`}
                 onClick={() => {
-                  setDirectionMode(mode);
+                  setFocusedPaneOverride({ directionMode: mode });
                   focusTerminalInput();
                 }}
               >
@@ -1396,7 +1829,7 @@ export const App: React.FC = () => {
             ))}
           </div>
 
-          {/* Input mode toggle */}
+          {/* Input mode toggle (per-tab / pane override) */}
           <button
             type="button"
             className={`rtl-icon-btn ${
@@ -1404,7 +1837,9 @@ export const App: React.FC = () => {
             }`}
             title="Toggle Input Mode: Direct PTY vs RTL Composer (Ctrl+Shift+I)"
             onClick={() =>
-              setInputMode((m) => (m === 'direct' ? 'composer' : 'direct'))
+              setFocusedPaneOverride({
+                inputMode: effectiveInputMode === 'direct' ? 'composer' : 'direct',
+              })
             }
           >
             {effectiveInputMode === 'composer' ? 'Composer' : 'Direct PTY'}
@@ -1414,7 +1849,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className={`rtl-icon-btn ${
-              settings.bidiIsolateTokens ? 'rtl-icon-btn-active' : ''
+              focusedEffective.bidiIsolateTokens ? 'rtl-icon-btn-active' : ''
             }`}
             title="Isolate paths, filenames, and code inside RTL text"
             onClick={() => {
@@ -1424,6 +1859,49 @@ export const App: React.FC = () => {
           >
             BiDi
           </button>
+
+          {/* App Auto Profiles & Shared Preferences */}
+          <button
+            type="button"
+            className={`rtl-icon-btn ${
+              showAppProfilesModal || focusedEffective.matchedProfile
+                ? 'rtl-icon-btn-active'
+                : ''
+            }`}
+            title="Per-App Auto Profiles & Shared Preferences"
+            onClick={() => {
+              setShowProfileMenu(false);
+              setShowStyleMenu(false);
+              setShowButtonsMenu(false);
+              setShowAppProfilesModal(true);
+            }}
+          >
+            {focusedEffective.matchedProfile
+              ? `⚡ ${focusedEffective.matchedProfile.name}`
+              : 'Profiles'}
+          </button>
+
+          {/* Split Pane Controls */}
+          {activeSessionId && (
+            <div className="rtl-pill-group" title="Split active pane">
+              <button
+                type="button"
+                className="rtl-pill"
+                title="Split Right (Horizontal)"
+                onClick={() => handleSplitPane(activeSessionId, 'horizontal')}
+              >
+                ◫
+              </button>
+              <button
+                type="button"
+                className="rtl-pill"
+                title="Split Down (Vertical)"
+                onClick={() => handleSplitPane(activeSessionId, 'vertical')}
+              >
+                ⬓
+              </button>
+            </div>
+          )}
 
           {/* Font & Spacing Popover */}
           <div className="rtl-dropdown-wrap">
@@ -1677,7 +2155,7 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Terminal Output Viewport */}
+      {/* Terminal Output Viewport / Split Panes */}
       <div
         className="rtl-viewport-wrap"
         onClick={() => {
@@ -1686,98 +2164,32 @@ export const App: React.FC = () => {
           setShowButtonsMenu(false);
         }}
       >
-        <div
-          ref={viewportRef}
-          className="rtl-viewport"
-          onMouseUp={handleViewportMouseUp}
-          onScroll={handleViewportScroll}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            const sel = window.getSelection();
-            const selected = sel?.toString() || '';
-            if (selected.length > 0) {
-              void transport.writeClipboard(selected);
-              sel?.removeAllRanges();
-              focusTerminalInput();
-            } else {
-              void handleContextPaste();
-            }
-          }}
-        >
-          {virtualRange.topSpacerPx > 0 && (
-            <div style={{ height: virtualRange.topSpacerPx }} aria-hidden="true" />
-          )}
-
-          {visibleSlice.map((line, sliceOffset) => {
-            const idx = virtualRange.startIdx + sliceOffset;
-            const isViewportLine = idx >= committedCount;
-            const viewportOffset = idx - committedCount;
-            const isCursorLine =
-              isViewportLine &&
-              activeBuffer !== undefined &&
-              activeBuffer.cursorVisible &&
-              viewportOffset === activeBuffer.cursorY &&
-              activeBuffer.exitCode === undefined;
-
-            return (
-              <div
-                key={isViewportLine ? `v-${viewportOffset}` : `c-${line.id}`}
-                data-line-idx={idx}
-              >
-                <TerminalLineView
-                  line={line}
-                  directionMode={directionMode}
-                  bidiIsolateTokens={settings.bidiIsolateTokens}
-                  isAlternateScreen={Boolean(activeBuffer?.isAlternateScreen)}
-                  isCursorLine={isCursorLine}
-                  cursorX={isCursorLine ? activeBuffer?.cursorX : undefined}
-                  searchQuery={searchQuery.trim() || undefined}
-                  isActiveSearchMatch={idx === activeMatchLineIndex}
-                  onOpenFile={handleOpenFile}
-                  onOpenExternal={handleOpenExternal}
-                />
-              </div>
-            );
-          })}
-
-          {virtualRange.bottomSpacerPx > 0 && (
-            <div style={{ height: virtualRange.bottomSpacerPx }} aria-hidden="true" />
-          )}
-
-          {activeBuffer?.exitCode !== undefined && (
+        {activeTab ? (
+          renderPaneNode(activeTab.root, activeTabPaneCount > 1)
+        ) : (
+          <div className="rtl-viewport">
             <div className="rtl-exit-banner">
-              <span>Session exited with code {activeBuffer.exitCode}.</span>
-              {activeSessionId && (
+              <span>No active terminal in this view.</span>
+              <div className="rtl-explorer-btn-group">
                 <button
                   type="button"
                   className="rtl-restart-btn"
-                  onClick={() =>
-                    transport.postMessage({
-                      type: 'restartSession',
-                      sessionId: activeSessionId,
-                    })
-                  }
+                  onClick={() => transport.postMessage({ type: 'createSession' })}
                 >
-                  Restart Shell
+                  + New Terminal
                 </button>
-              )}
+                {surfaceKind === 'panel' && (
+                  <button
+                    type="button"
+                    className="rtl-icon-btn"
+                    onClick={() => transport.postMessage({ type: 'openInEditor' })}
+                  >
+                    Open in Main Window
+                  </button>
+                )}
+              </div>
             </div>
-          )}
-        </div>
-
-        {!isAutoScroll && (
-          <button
-            type="button"
-            className="rtl-jump-bottom"
-            onClick={() => {
-              setIsAutoScroll(true);
-              if (viewportRef.current) {
-                viewportRef.current.scrollTop = viewportRef.current.scrollHeight;
-              }
-            }}
-          >
-            Jump to Bottom
-          </button>
+          </div>
         )}
 
         {/* Hidden IME-friendly textarea for Direct PTY input */}
@@ -1883,6 +2295,22 @@ export const App: React.FC = () => {
                 className="rtl-popover rtl-buttons-popover"
                 onClick={(e) => e.stopPropagation()}
               >
+                <div className="rtl-popover-titlebar">
+                  <span className="rtl-popover-title">
+                    {editingBtnIdx !== null
+                      ? 'Edit Custom Button'
+                      : 'Custom Command Buttons'}
+                  </span>
+                  <button
+                    type="button"
+                    className="rtl-icon-btn"
+                    title="Close"
+                    aria-label="Close"
+                    onClick={() => setShowButtonsMenu(false)}
+                  >
+                    ×
+                  </button>
+                </div>
                 {settings.customButtons.length > 0 && (
                   <div className="rtl-btn-list">
                     {settings.customButtons.map((btn, idx) => {
@@ -1895,10 +2323,54 @@ export const App: React.FC = () => {
                       return (
                         <div
                           key={`${btn.label}-${idx}`}
+                          draggable
                           className={`rtl-btn-list-item ${
                             editingBtnIdx === idx ? 'rtl-btn-list-item-editing' : ''
+                          } ${draggedBtnIdx === idx ? 'rtl-btn-list-item-dragging' : ''} ${
+                            dragOverBtnIdx === idx && draggedBtnIdx !== idx
+                              ? 'rtl-btn-list-item-dragover'
+                              : ''
                           }`}
+                          onDragStart={(e) => {
+                            e.stopPropagation();
+                            setDraggedBtnIdx(idx);
+                            setDragOverBtnIdx(idx);
+                            e.dataTransfer.effectAllowed = 'move';
+                            e.dataTransfer.setData('application/x-rtl-cmd-btn', String(idx));
+                          }}
+                          onDragOver={(e) => {
+                            if (draggedBtnIdx === null) {
+                              return;
+                            }
+                            e.preventDefault();
+                            e.stopPropagation();
+                            e.dataTransfer.dropEffect = 'move';
+                            if (dragOverBtnIdx !== idx) {
+                              setDragOverBtnIdx(idx);
+                            }
+                          }}
+                          onDrop={(e) => {
+                            if (draggedBtnIdx === null) {
+                              return;
+                            }
+                            e.preventDefault();
+                            e.stopPropagation();
+                            moveButtonOrder(draggedBtnIdx, idx);
+                            setDraggedBtnIdx(null);
+                            setDragOverBtnIdx(null);
+                          }}
+                          onDragEnd={() => {
+                            setDraggedBtnIdx(null);
+                            setDragOverBtnIdx(null);
+                          }}
                         >
+                          <span
+                            className="rtl-btn-drag-handle"
+                            title="Drag to reorder"
+                            aria-hidden="true"
+                          >
+                            ⋮⋮
+                          </span>
                           <span
                             className="rtl-btn-swatch"
                             style={{ backgroundColor: bg }}
@@ -1911,6 +2383,24 @@ export const App: React.FC = () => {
                             <span className="rtl-btn-cmd">{cmdPreview}</span>
                           </div>
                           <div className="rtl-btn-item-actions">
+                            <button
+                              type="button"
+                              className="rtl-icon-btn"
+                              title="Move up"
+                              disabled={idx === 0}
+                              onClick={() => moveButtonOrder(idx, idx - 1)}
+                            >
+                              ↑
+                            </button>
+                            <button
+                              type="button"
+                              className="rtl-icon-btn"
+                              title="Move down"
+                              disabled={idx === settings.customButtons.length - 1}
+                              onClick={() => moveButtonOrder(idx, idx + 1)}
+                            >
+                              ↓
+                            </button>
                             <button
                               type="button"
                               className="rtl-icon-btn"
@@ -2017,13 +2507,6 @@ export const App: React.FC = () => {
                   }}
                 >
                   <div className="rtl-setting-row">
-                    <label>
-                      <span>
-                        {editingBtnIdx !== null
-                          ? 'Edit Custom Button'
-                          : 'Add Custom Button'}
-                      </span>
-                    </label>
                     <div className="rtl-pill-group">
                       <button
                         type="button"
@@ -2119,7 +2602,7 @@ export const App: React.FC = () => {
                     {editingBtnIdx !== null && (
                       <button
                         type="button"
-                        className="rtl-icon-btn"
+                        className="rtl-secondary-btn"
                         onClick={() => {
                           setEditingBtnIdx(null);
                           setNewBtnLabel('');
@@ -2133,6 +2616,13 @@ export const App: React.FC = () => {
                         Cancel
                       </button>
                     )}
+                    <button
+                      type="button"
+                      className="rtl-secondary-btn"
+                      onClick={() => setShowButtonsMenu(false)}
+                    >
+                      Close
+                    </button>
                   </div>
                 </form>
               </div>
@@ -2140,15 +2630,22 @@ export const App: React.FC = () => {
           </div>
 
           <div className="rtl-cmd-dock-list">
+            {focusedEffective.matchedProfile?.visibleButtonIds?.length ? (
+              <div
+                className="rtl-dock-profile-badge"
+                title={`Filtered by App Profile: ${focusedEffective.matchedProfile.name}`}
+              >
+                ⚡ {focusedEffective.matchedProfile.name}
+              </div>
+            ) : null}
             {settings.customButtons.length === 0 ? (
               <div className="rtl-cmd-empty">No commands</div>
             ) : (
               (() => {
-                const indexed = settings.customButtons.map((btn, idx) => ({
-                  btn,
-                  idx,
-                  id: getButtonId(btn, idx),
-                }));
+                const indexed = filterButtonsForProfile(
+                  settings.customButtons,
+                  focusedEffective.matchedProfile
+                );
                 const sendButtons = indexed.filter(
                   (item) => item.btn.mode !== 'runner'
                 );
@@ -2387,12 +2884,78 @@ export const App: React.FC = () => {
         );
       })()}
 
+      {/* App Auto Profiles & Shared Preferences Modal */}
+      {showAppProfilesModal && (
+        <AppProfilesModal
+          settings={settings}
+          installedFonts={installedFonts}
+          onUpdateSetting={updateSetting}
+          onClose={() => {
+            setShowAppProfilesModal(false);
+            focusTerminalInput();
+          }}
+        />
+      )}
+
+      {/* In-App Toast Notification Stack */}
+      {toasts.length > 0 && (
+        <div className="rtl-toast-stack" role="status" aria-live="polite">
+          {toasts.map((toast) => (
+            <div
+              key={toast.id}
+              className={`rtl-toast rtl-toast-${toast.level}`}
+              onClick={() => {
+                if (toast.sessionId) {
+                  handleFocusPane(toast.sessionId);
+                }
+                setToasts((prev) => prev.filter((t) => t.id !== toast.id));
+              }}
+            >
+              <div className="rtl-toast-content">
+                <div className="rtl-toast-title">{toast.title}</div>
+                <div className="rtl-toast-body">{toast.body}</div>
+              </div>
+              <div className="rtl-toast-actions">
+                {toast.url && (
+                  <button
+                    type="button"
+                    className="rtl-url-pill"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleOpenExternal(toast.url!);
+                    }}
+                  >
+                    Open
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="rtl-icon-btn"
+                  title="Dismiss"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setToasts((prev) => prev.filter((t) => t.id !== toast.id));
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Compact Status Footer Strip */}
       <div className="rtl-status-bar">
         <div className="rtl-status-group">
           <span>
             {activeSessionMeta?.title || activeSessionMeta?.shellLabel || 'Shell'}
           </span>
+          {focusedEffective.matchedProfile && (
+            <span className="rtl-status-profile">
+              ⚡ {focusedEffective.matchedProfile.name}
+            </span>
+          )}
           {activeBuffer && (
             <span>
               {activeBuffer.cols}×{activeBuffer.rows}
@@ -2401,11 +2964,12 @@ export const App: React.FC = () => {
           <span>UTF-8</span>
         </div>
         <div className="rtl-status-group">
+          {copiedNotice && <span className="rtl-status-copied">Copied</span>}
           <span>Dir: {directionMode.toUpperCase()}</span>
           <span>
             Input: {effectiveInputMode === 'composer' ? 'Composer' : 'Direct'}
           </span>
-          <span>{allLines.length} lines</span>
+          <span>{focusedLineCount} lines</span>
         </div>
       </div>
 

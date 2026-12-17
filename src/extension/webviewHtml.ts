@@ -23,7 +23,7 @@ export function getWebviewHtml(
     content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource} data:; script-src 'nonce-${nonce}';"
   />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RTL Terminal</title>
+  <title>FlowTerm</title>
   <link rel="stylesheet" href="${styleUri}" />
 </head>
 <body>

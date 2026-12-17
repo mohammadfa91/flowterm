@@ -35,6 +35,13 @@ export function getTerminalTransport(): ITerminalTransport {
     return cachedTransport;
   }
 
+  const mockTransport = (window as unknown as { __FLOWTERM_MOCK__?: ITerminalTransport }).__FLOWTERM_MOCK__;
+  if (mockTransport) {
+    document.documentElement.dataset.host = mockTransport.hostKind;
+    cachedTransport = mockTransport;
+    return cachedTransport;
+  }
+
   if (typeof acquireVsCodeApi === 'function') {
     document.documentElement.dataset.host = 'vscode';
     const vscode = acquireVsCodeApi();
@@ -63,10 +70,11 @@ export function getTerminalTransport(): ITerminalTransport {
             await navigator.clipboard.writeText(text);
             return;
           } catch {
-            // Fall through to execCommand fallback
+            // Fall through to execCommand and extension-host fallback
           }
         }
         fallbackCopyExecCommand();
+        vscode.postMessage({ type: 'copyToClipboard', text });
       },
     };
     return cachedTransport;

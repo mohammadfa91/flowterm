@@ -8,6 +8,7 @@ import {
   formatButtonCommand,
   getButtonId,
   getContrastTextColor,
+  reorderCustomButtons,
   sanitizeColor,
   sanitizeCustomButtons,
 } from '../src/shared/customButtons';
@@ -160,5 +161,15 @@ describe('customButtons helpers', () => {
     expect(buildFontStack('JetBrains Mono', 'mono')).toBe(
       "'JetBrains Mono', 'Cascadia Code', 'JetBrains Mono', Consolas, monospace"
     );
+  });
+
+  it('reorders custom buttons cleanly and ignores out-of-range indices', () => {
+    const list = ['a', 'b', 'c', 'd'];
+    expect(reorderCustomButtons(list, 0, 2)).toEqual(['b', 'c', 'a', 'd']);
+    expect(reorderCustomButtons(list, 3, 1)).toEqual(['a', 'd', 'b', 'c']);
+    expect(reorderCustomButtons(list, 1, 1)).toEqual(['a', 'b', 'c', 'd']);
+    expect(reorderCustomButtons(list, -1, 2)).toEqual(['a', 'b', 'c', 'd']);
+    expect(reorderCustomButtons(list, 1, 9)).toEqual(['a', 'b', 'c', 'd']);
+    expect(list).toEqual(['a', 'b', 'c', 'd']);
   });
 });
