@@ -11,7 +11,10 @@ import {
   WebviewToExtMessage,
 } from '../shared/protocol';
 import { discoverShellProfiles } from './shellProfiles';
-import { sanitizeAppProfiles } from '../shared/appProfiles';
+import {
+  migrateLegacyButtonVisibility,
+  sanitizeAppProfiles,
+} from '../shared/appProfiles';
 import { sanitizeCustomButtons } from '../shared/customButtons';
 import {
   expandTildePath,
@@ -164,7 +167,7 @@ export class TerminalController
 
   constructor(private readonly context: vscode.ExtensionContext) {
     const sharedPath = getSharedConfigPath();
-    loadSharedSettings(readVsCodeFallbackSettings(), sharedPath);
+    const loaded = loadSharedSettings(readVsCodeFallbackSettings(), sharedPath);
     try {
       if (fs.existsSync(sharedPath)) {
         this.lastSharedMtimeMs = fs.statSync(sharedPath).mtimeMs;
@@ -172,6 +175,42 @@ export class TerminalController
       }
     } catch {
       // Ignore stat errors
+    }
+
+    // If startup migrated legacy profile-side visibleButtonIds into button-side
+    // visibility rules, mirror the migrated arrays to VS Code settings.json too
+    // so stale settings.json entries can never overwrite config.json later.
+    const cfgProfiles = vscode.workspace
+      .getConfiguration('rtlTerminal')
+      .get<unknown>('appProfiles', []);
+    const hasLegacyInVsCode =
+      Array.isArray(cfgProfiles) &&
+      cfgProfiles.some(
+        (p) =>
+          p &&
+          typeof p === 'object' &&
+          Array.isArray((p as { visibleButtonIds?: unknown }).visibleButtonIds) &&
+          ((p as { visibleButtonIds?: unknown[] }).visibleButtonIds?.length ?? 0) > 0
+      );
+    if (hasLegacyInVsCode) {
+      this.ignoreConfigChangeUntil = Date.now() + 2500;
+      const cfg = vscode.workspace.getConfiguration('rtlTerminal');
+      void Promise.all([
+        cfg.update(
+          'customButtons',
+          loaded.customButtons,
+          vscode.ConfigurationTarget.Global
+        ),
+        cfg.update(
+          'appProfiles',
+          loaded.appProfiles ?? [],
+          vscode.ConfigurationTarget.Global
+        ),
+      ])
+        .catch(() => {})
+        .finally(() => {
+          this.ignoreConfigChangeUntil = Date.now() + 2500;
+        });
     }
 
     this.sharedConfigTimer = setInterval(() => {
@@ -244,6 +283,7 @@ export class TerminalController
       webviewView.onDidChangeVisibility(() => {
         if (webviewView.visible) {
           this.lastFocusedSurface = this.bottomSurface;
+          postToSurface(this.bottomSurface, { type: 'hostFocused' });
         }
       }),
       webviewView.onDidDispose(() => {
@@ -313,6 +353,7 @@ export class TerminalController
       panel.onDidChangeViewState((e) => {
         if (e.webviewPanel.active) {
           this.lastFocusedSurface = entry;
+          postToSurface(entry, { type: 'hostFocused' });
         }
       }),
       panel.onDidDispose(() => {
@@ -573,14 +614,51 @@ export class TerminalController
     }
   }
 
-  public notifySettingsChanged(): void {
+  public notifySettingsChanged(e?: vscode.ConfigurationChangeEvent): void {
     if (Date.now() < this.ignoreConfigChangeUntil) {
       return;
     }
-    const merged = sanitizeTerminalSettings(
-      readVsCodeFallbackSettings(),
-      readTerminalSettings()
+    const current = readTerminalSettings();
+    const vsCodeSettings = readVsCodeFallbackSettings();
+    let patch: Partial<TerminalSettings>;
+    if (e) {
+      patch = {};
+      const keys: Array<keyof TerminalSettings> = [
+        'defaultShell',
+        'defaultDirection',
+        'defaultInputMode',
+        'persianFontFamily',
+        'monoFontFamily',
+        'fontSize',
+        'lineHeight',
+        'forceUtf8OnWindows',
+        'bidiIsolateTokens',
+        'scrollbackLines',
+        'toastOnLongCommandSec',
+        'toastOnRunnerEvents',
+        'customButtons',
+        'appProfiles',
+      ];
+      for (const k of keys) {
+        if (e.affectsConfiguration(`rtlTerminal.${k}`)) {
+          (patch as Record<string, unknown>)[k] = vsCodeSettings[k];
+        }
+      }
+      if (Object.keys(patch).length === 0) {
+        return;
+      }
+    } else {
+      patch = vsCodeSettings;
+    }
+
+    const sanitized = sanitizeTerminalSettings(
+      { ...current, ...patch },
+      current
     );
+    const { settings: merged } = migrateLegacyButtonVisibility(sanitized);
+    if (JSON.stringify(merged) === JSON.stringify(current)) {
+      return;
+    }
     this.persistSharedSettings(merged);
     const msg: ExtToWebviewMessage = {
       type: 'settingsUpdated',
@@ -984,21 +1062,35 @@ export class TerminalController
       }
       case 'updateSetting': {
         const current = readTerminalSettings();
-        const next = sanitizeTerminalSettings(
+        const sanitized = sanitizeTerminalSettings(
           { ...current, [msg.key]: msg.value },
           current
         );
+        const { settings: next } = migrateLegacyButtonVisibility(sanitized);
         this.persistSharedSettings(next);
         for (const s of this.getAllSurfaces()) {
           postToSurface(s, { type: 'settingsUpdated', settings: next });
         }
-        this.ignoreConfigChangeUntil = Date.now() + 1000;
-        const cfg = vscode.workspace.getConfiguration('rtlTerminal');
-        await cfg.update(
-          msg.key,
-          next[msg.key],
-          vscode.ConfigurationTarget.Global
-        );
+        this.ignoreConfigChangeUntil = Date.now() + 2500;
+        try {
+          const cfg = vscode.workspace.getConfiguration('rtlTerminal');
+          await cfg.update(
+            msg.key,
+            next[msg.key],
+            vscode.ConfigurationTarget.Global
+          );
+          if (msg.key === 'customButtons') {
+            await cfg.update(
+              'appProfiles',
+              next.appProfiles ?? [],
+              vscode.ConfigurationTarget.Global
+            );
+          }
+        } catch (err) {
+          console.warn('FlowTerm VS Code settings update skipped:', err);
+        } finally {
+          this.ignoreConfigChangeUntil = Date.now() + 2500;
+        }
         break;
       }
       case 'setFocusContext':
@@ -1098,7 +1190,7 @@ export class TerminalController
 
   private persistSharedSettings(settings: TerminalSettings): void {
     const sharedPath = getSharedConfigPath();
-    this.ignoreSharedPollUntil = Date.now() + 1500;
+    this.ignoreSharedPollUntil = Date.now() + 2500;
     saveSharedSettings(settings, sharedPath);
     try {
       if (fs.existsSync(sharedPath)) {

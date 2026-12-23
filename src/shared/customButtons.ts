@@ -94,6 +94,22 @@ export function sanitizeCustomButtons(raw: unknown): CustomCommandButton[] {
       typeof candidate.cwd === 'string' && candidate.cwd.trim()
         ? candidate.cwd.trim()
         : undefined;
+    const rawVis = candidate.visibility;
+    const profileIds = Array.isArray(candidate.profileIds)
+      ? Array.from(
+          new Set(
+            candidate.profileIds
+              .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+              .map((v) => v.trim())
+          )
+        )
+      : [];
+    const visibility =
+      rawVis === 'defaultOnly'
+        ? 'defaultOnly'
+        : rawVis === 'profiles' && profileIds.length > 0
+          ? 'profiles'
+          : undefined;
     result.push({
       ...(id ? { id } : {}),
       label,
@@ -102,6 +118,8 @@ export function sanitizeCustomButtons(raw: unknown): CustomCommandButton[] {
       submit: candidate.submit !== false,
       mode: candidate.mode === 'runner' ? 'runner' : 'send',
       ...(cwd ? { cwd } : {}),
+      ...(visibility ? { visibility } : {}),
+      ...(visibility === 'profiles' ? { profileIds } : {}),
     });
   }
   return result;
@@ -154,7 +172,8 @@ export function getContrastTextColor(hexColor: string): '#111111' | '#ffffff' {
  */
 export function formatButtonCommand(
   button: CustomCommandButton,
-  useBracketedPaste = true
+  useBracketedPaste = true,
+  isWindowsConpty = false
 ): string {
   const normalized = button.command.replace(/\r\n/g, '\n');
   const shouldSubmit = button.submit !== false;
@@ -162,7 +181,8 @@ export function formatButtonCommand(
     return shouldSubmit ? `${normalized}\r` : normalized;
   }
   if (useBracketedPaste) {
-    const payload = `\x1b[200~${normalized}\x1b[201~`;
+    const body = isWindowsConpty ? normalized.replace(/\n/g, '\r') : normalized;
+    const payload = `\x1b[200~${body}\x1b[201~`;
     return shouldSubmit ? `${payload}\r` : payload;
   }
   const sequential = normalized.replace(/\n/g, '\r');

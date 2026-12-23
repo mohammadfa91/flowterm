@@ -9,6 +9,7 @@ import {
 } from '../shared/appProfiles';
 import {
   AppAutoProfile,
+  ButtonVisibilityMode,
   CustomButtonMode,
   CustomCommandButton,
   DirectoryListing,
@@ -38,11 +39,14 @@ import {
   extractPathsFromUriList,
   formatDroppedPaths,
 } from '../shared/dragDrop';
+import { isShellProcessName } from '../shared/tabTitle';
 import { AppProfilesModal } from './AppProfilesModal';
 import { ExplorerModal } from './ExplorerModal';
 import {
+  formatPastePayload,
   mapKeyEventToPtySequence,
   matchesCtrlKeyLetter,
+  resolveEscapeSequence,
 } from './keyMapper';
 import { RunnerBufferState, RunnerModal } from './RunnerModal';
 import {
@@ -149,6 +153,9 @@ export const App: React.FC = () => {
   const [newBtnSubmit, setNewBtnSubmit] = useState(true);
   const [newBtnMode, setNewBtnMode] = useState<CustomButtonMode>('send');
   const [newBtnCwd, setNewBtnCwd] = useState('');
+  const [newBtnVisibility, setNewBtnVisibility] =
+    useState<ButtonVisibilityMode>('always');
+  const [newBtnProfileIds, setNewBtnProfileIds] = useState<string[]>([]);
   const [runnerStates, setRunnerStates] = useState<
     Record<string, RunnerStateSummary>
   >({});
@@ -169,12 +176,16 @@ export const App: React.FC = () => {
   const [explorerListing, setExplorerListing] =
     useState<DirectoryListing | null>(null);
   const [isWindowMaximized, setIsWindowMaximized] = useState(false);
+  const [isWindowFocused, setIsWindowFocused] = useState<boolean>(() =>
+    typeof document !== 'undefined' ? document.hasFocus() : true
+  );
   const [isDragOver, setIsDragOver] = useState(false);
 
   const hiddenImeRef = useRef<HTMLTextAreaElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const activeSessionRef = useRef<string | null>(null);
+  const effectiveInputModeRef = useRef<InputMode>('direct');
   const isComposingRef = useRef(false);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSplitRef = useRef<{
@@ -209,7 +220,8 @@ export const App: React.FC = () => {
         }));
       } else if (prev.proc !== proc || prev.cwd !== cwd) {
         const buf = sessionBuffers[s.sessionId];
-        if (buf?.isAlternateScreen) {
+        const enteringApp = !isShellProcessName(proc, s.shellLabel);
+        if (buf?.isAlternateScreen || enteringApp) {
           setSettledProcBySession((cur) => ({
             ...cur,
             [s.sessionId]: { proc, cwd },
@@ -264,6 +276,7 @@ export const App: React.FC = () => {
   const effectiveInputMode: InputMode = activeBuffer?.isAlternateScreen
     ? 'direct'
     : focusedEffective.inputMode;
+  effectiveInputModeRef.current = effectiveInputMode;
 
   const setFocusedPaneOverride = useCallback(
     (patch: PerTabViewOverride) => {
@@ -597,6 +610,17 @@ export const App: React.FC = () => {
         case 'openRunnerModal':
           setActiveRunnerModalId(msg.runnerId);
           break;
+        case 'hostFocused':
+          isComposingRef.current = false;
+          setIsWindowFocused(true);
+          requestAnimationFrame(() => {
+            if (effectiveInputModeRef.current === 'composer') {
+              composerRef.current?.focus();
+            } else {
+              hiddenImeRef.current?.focus();
+            }
+          });
+          break;
       }
     };
 
@@ -629,9 +653,16 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  // Re-focus terminal input + track window focus state for desktop OS notifications
+  // Re-focus terminal input + track window focus state for cursor styling & notifications
   useEffect(() => {
+    const syncFocusOnLoad = () => {
+      const hasFocus = document.hasFocus();
+      setIsWindowFocused(hasFocus);
+      transport.postMessage({ type: 'setFocusContext', focused: hasFocus });
+    };
     const onWinFocus = () => {
+      isComposingRef.current = false;
+      setIsWindowFocused(true);
       transport.postMessage({ type: 'setFocusContext', focused: true });
       if (
         !activeRunnerModalId &&
@@ -646,13 +677,39 @@ export const App: React.FC = () => {
       }
     };
     const onWinBlur = () => {
+      isComposingRef.current = false;
+      setIsWindowFocused(false);
       transport.postMessage({ type: 'setFocusContext', focused: false });
     };
+    const onVisibility = () => {
+      if (document.hidden) {
+        isComposingRef.current = false;
+        setIsWindowFocused(false);
+        return;
+      }
+      const hasFocus = document.hasFocus();
+      setIsWindowFocused(hasFocus);
+      if (
+        hasFocus &&
+        !activeRunnerModalId &&
+        !explorerListing &&
+        !showSearch &&
+        !showButtonsMenu &&
+        !showStyleMenu &&
+        !showProfileMenu &&
+        !showAppProfilesModal
+      ) {
+        focusTerminalInput();
+      }
+    };
+    syncFocusOnLoad();
     window.addEventListener('focus', onWinFocus);
     window.addEventListener('blur', onWinBlur);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('focus', onWinFocus);
       window.removeEventListener('blur', onWinBlur);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [
     activeRunnerModalId,
@@ -709,9 +766,38 @@ export const App: React.FC = () => {
         ) {
           return;
         }
+        // Escape in Direct PTY mode should always reach the active CLI (e.g. agy cancel)
+        // even if focus temporarily lingered on a toolbar button.
+        if (e.key === 'Escape') {
+          const curMeta = sessions.find((s) => s.sessionId === activeSessionRef.current);
+          isComposingRef.current = false;
+          e.preventDefault();
+          e.stopPropagation();
+          hiddenImeRef.current?.focus();
+          sendToPty(
+            resolveEscapeSequence({
+              isWindowsConpty: isSessionWindowsConpty(curMeta),
+              bracketedPasteMode: Boolean(activeBuffer?.bracketedPasteMode),
+            })
+          );
+          return;
+        }
         if (tag === 'BUTTON' && (e.key === 'Enter' || e.key === ' ' || e.key === 'Tab')) {
           return;
         }
+      } else if (e.key === 'Escape') {
+        const curMeta = sessions.find((s) => s.sessionId === activeSessionRef.current);
+        isComposingRef.current = false;
+        e.preventDefault();
+        e.stopPropagation();
+        hiddenImeRef.current?.focus();
+        sendToPty(
+          resolveEscapeSequence({
+            isWindowsConpty: isSessionWindowsConpty(curMeta),
+            bracketedPasteMode: Boolean(activeBuffer?.bracketedPasteMode),
+          })
+        );
+        return;
       }
 
       if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && matchesCtrlKeyLetter(e, 'f')) {
@@ -780,12 +866,29 @@ export const App: React.FC = () => {
       });
       if (seq !== null) {
         e.preventDefault();
+        if (e.key === 'Escape') {
+          isComposingRef.current = false;
+          e.stopPropagation();
+        }
         sendToPty(seq);
+      } else if (
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        !e.isComposing &&
+        e.keyCode !== 229 &&
+        e.key !== 'Process' &&
+        e.key.length === 1
+      ) {
+        // Send the first printable character directly when focus wasn't on hiddenImeRef
+        // so typing is never silently dropped in VS Code webviews.
+        e.preventDefault();
+        sendToPty(e.key);
       }
     };
 
-    window.addEventListener('keydown', onWinKeyDown);
-    return () => window.removeEventListener('keydown', onWinKeyDown);
+    window.addEventListener('keydown', onWinKeyDown, true);
+    return () => window.removeEventListener('keydown', onWinKeyDown, true);
   }, [
     effectiveInputMode,
     activeRunnerModalId,
@@ -843,6 +946,20 @@ export const App: React.FC = () => {
   }, [allLines, searchQuery]);
 
   const handleDirectKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // Always let Escape cancel active CLI jobs (e.g. agy) and clear any stuck IME state
+    if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      isComposingRef.current = false;
+      e.preventDefault();
+      e.stopPropagation();
+      sendToPty(
+        resolveEscapeSequence({
+          isWindowsConpty: isSessionWindowsConpty(activeSessionMeta),
+          bracketedPasteMode: Boolean(activeBuffer?.bracketedPasteMode),
+        })
+      );
+      return;
+    }
+
     // Global shortcuts inside terminal
     if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && matchesCtrlKeyLetter(e, 'f')) {
       e.preventDefault();
@@ -928,11 +1045,12 @@ export const App: React.FC = () => {
     if (!text) {
       return;
     }
-    if (text.includes('\n')) {
-      sendToPty(`\x1b[200~${text}\x1b[201~`);
-    } else {
-      sendToPty(text);
-    }
+    sendToPty(
+      formatPastePayload(text, {
+        isWindowsConpty: isSessionWindowsConpty(activeSessionMeta),
+        bracketedPasteMode: Boolean(activeBuffer?.bracketedPasteMode),
+      })
+    );
   };
 
   const submitComposer = () => {
@@ -940,12 +1058,11 @@ export const App: React.FC = () => {
       sendToPty('\r');
       return;
     }
-    const normalized = composerText.replace(/\r\n/g, '\n');
-    if (normalized.includes('\n')) {
-      sendToPty(`\x1b[200~${normalized}\x1b[201~\r`);
-    } else {
-      sendToPty(`${normalized}\r`);
-    }
+    const payload = formatPastePayload(composerText, {
+      isWindowsConpty: isSessionWindowsConpty(activeSessionMeta),
+      bracketedPasteMode: Boolean(activeBuffer?.bracketedPasteMode),
+    });
+    sendToPty(`${payload}\r`);
     setComposerHistory((prev) =>
       prev[0] === composerText ? prev : [composerText, ...prev.slice(0, 99)]
     );
@@ -987,6 +1104,24 @@ export const App: React.FC = () => {
     if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && matchesCtrlKeyLetter(e.nativeEvent, 'i')) {
       e.preventDefault();
       setFocusedPaneOverride({ inputMode: 'direct' });
+      return;
+    }
+    if (
+      e.key === 'Escape' &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.metaKey &&
+      !e.shiftKey &&
+      !composerText
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      sendToPty(
+        resolveEscapeSequence({
+          isWindowsConpty: isSessionWindowsConpty(activeSessionMeta),
+          bracketedPasteMode: Boolean(activeBuffer?.bracketedPasteMode),
+        })
+      );
       return;
     }
     if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && matchesCtrlKeyLetter(e.nativeEvent, 'd')) {
@@ -1137,11 +1272,11 @@ export const App: React.FC = () => {
           }
         } else if (sid) {
           const targetBuf = sessionBuffers[sid];
-          const payload = text.includes('\n')
-            ? targetBuf?.bracketedPasteMode
-              ? `\x1b[200~${text}\x1b[201~`
-              : text.replace(/\r?\n/g, '\r')
-            : text;
+          const targetMeta = sessions.find((s) => s.sessionId === sid);
+          const payload = formatPastePayload(text, {
+            isWindowsConpty: isSessionWindowsConpty(targetMeta),
+            bracketedPasteMode: Boolean(targetBuf?.bracketedPasteMode),
+          });
           transport.postMessage({ type: 'input', sessionId: sid, data: payload });
           hiddenImeRef.current?.focus();
         }
@@ -1149,7 +1284,7 @@ export const App: React.FC = () => {
         // Clipboard read permission unavailable
       }
     },
-    [effectiveInputMode, sessionBuffers]
+    [effectiveInputMode, isSessionWindowsConpty, sessionBuffers, sessions]
   );
 
   const handleFocusPane = useCallback((sid: string) => {
@@ -1457,11 +1592,16 @@ export const App: React.FC = () => {
         transport.hostKind === 'desktop' && isWindowMaximized
           ? 'rtl-shell-maximized'
           : ''
-      }`}
+      } ${!isWindowFocused ? 'rtl-window-blurred' : ''}`}
       onKeyDownCapture={handleShellKeyDownCapture}
-      onFocus={() => transport.postMessage({ type: 'setFocusContext', focused: true })}
+      onFocus={() => {
+        setIsWindowFocused(true);
+        transport.postMessage({ type: 'setFocusContext', focused: true });
+      }}
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          isComposingRef.current = false;
+          setIsWindowFocused(false);
           transport.postMessage({ type: 'setFocusContext', focused: false });
         }
       }}
@@ -2208,6 +2348,9 @@ export const App: React.FC = () => {
             onCompositionStart={() => {
               isComposingRef.current = true;
             }}
+            onBlur={() => {
+              isComposingRef.current = false;
+            }}
             onCompositionEnd={(e) => {
               isComposingRef.current = false;
               const ta = e.currentTarget;
@@ -2380,7 +2523,22 @@ export const App: React.FC = () => {
                               {btn.mode === 'runner' ? '▶ ' : ''}
                               {btn.label}
                             </span>
-                            <span className="rtl-btn-cmd">{cmdPreview}</span>
+                            <span className="rtl-btn-cmd">
+                              {cmdPreview}
+                              {btn.visibility === 'defaultOnly'
+                                ? ' · Shell only'
+                                : btn.visibility === 'profiles' &&
+                                    btn.profileIds?.length
+                                  ? ` · ⚡ ${btn.profileIds
+                                      .map(
+                                        (pid) =>
+                                          settings.appProfiles?.find(
+                                            (p) => p.id === pid
+                                          )?.name || pid
+                                      )
+                                      .join(', ')}`
+                                  : ''}
+                            </span>
                           </div>
                           <div className="rtl-btn-item-actions">
                             <button
@@ -2415,6 +2573,13 @@ export const App: React.FC = () => {
                                   btn.mode === 'runner' ? 'runner' : 'send'
                                 );
                                 setNewBtnCwd(btn.cwd || '');
+                                setNewBtnVisibility(
+                                  btn.visibility === 'defaultOnly' ||
+                                    btn.visibility === 'profiles'
+                                    ? btn.visibility
+                                    : 'always'
+                                );
+                                setNewBtnProfileIds(btn.profileIds ?? []);
                               }}
                             >
                               ✎
@@ -2436,6 +2601,8 @@ export const App: React.FC = () => {
                                   setNewBtnSubmit(true);
                                   setNewBtnMode('send');
                                   setNewBtnCwd('');
+                                  setNewBtnVisibility('always');
+                                  setNewBtnProfileIds([]);
                                 } else if (
                                   editingBtnIdx !== null &&
                                   editingBtnIdx > idx
@@ -2471,6 +2638,17 @@ export const App: React.FC = () => {
                       (newBtnMode === 'runner'
                         ? `runner-${Date.now()}`
                         : undefined);
+                    const validProfileIds =
+                      newBtnVisibility === 'profiles'
+                        ? newBtnProfileIds.filter(Boolean)
+                        : [];
+                    const effectiveVisibility: ButtonVisibilityMode | undefined =
+                      newBtnVisibility === 'defaultOnly'
+                        ? 'defaultOnly'
+                        : newBtnVisibility === 'profiles' &&
+                            validProfileIds.length > 0
+                          ? 'profiles'
+                          : undefined;
                     const nextBtn: CustomCommandButton = {
                       ...(generatedId ? { id: generatedId } : {}),
                       label,
@@ -2480,6 +2658,12 @@ export const App: React.FC = () => {
                       mode: newBtnMode,
                       ...(newBtnMode === 'runner' && newBtnCwd.trim()
                         ? { cwd: newBtnCwd.trim() }
+                        : {}),
+                      ...(effectiveVisibility
+                        ? { visibility: effectiveVisibility }
+                        : {}),
+                      ...(effectiveVisibility === 'profiles'
+                        ? { profileIds: validProfileIds }
                         : {}),
                     };
                     if (
@@ -2504,6 +2688,8 @@ export const App: React.FC = () => {
                     setNewBtnSubmit(true);
                     setNewBtnMode('send');
                     setNewBtnCwd('');
+                    setNewBtnVisibility('always');
+                    setNewBtnProfileIds([]);
                   }}
                 >
                   <div className="rtl-setting-row">
@@ -2581,15 +2767,93 @@ export const App: React.FC = () => {
                       />
                     </div>
                   ) : (
-                    <label className="rtl-checkbox-row">
-                      <input
-                        type="checkbox"
-                        checked={newBtnSubmit}
-                        onChange={(e) => setNewBtnSubmit(e.target.checked)}
-                      />
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={newBtnSubmit}
+                      className="rtl-check-toggle"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setNewBtnSubmit((v) => !v);
+                      }}
+                    >
+                      <span
+                        className={`rtl-check-box ${
+                          newBtnSubmit ? 'rtl-check-box-checked' : ''
+                        }`}
+                        aria-hidden="true"
+                      >
+                        {newBtnSubmit ? '✓' : ''}
+                      </span>
                       <span>Press Enter automatically</span>
-                    </label>
+                    </button>
                   )}
+                  <div className="rtl-setting-row">
+                    <span className="rtl-setting-label">Show In</span>
+                    <div className="rtl-pill-group">
+                      {(
+                        [
+                          { id: 'always', label: 'Always' },
+                          { id: 'defaultOnly', label: 'Shell Only' },
+                          { id: 'profiles', label: 'Profiles' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={`rtl-pill ${
+                            newBtnVisibility === opt.id ? 'rtl-pill-active' : ''
+                          }`}
+                          style={{ flex: 1 }}
+                          onClick={() => setNewBtnVisibility(opt.id)}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    {newBtnVisibility === 'profiles' && (
+                      (settings.appProfiles?.length ?? 0) > 0 ? (
+                        <div className="rtl-profile-btn-chips">
+                          {(settings.appProfiles ?? []).map((prof) => {
+                            const checked = newBtnProfileIds.includes(prof.id);
+                            return (
+                              <button
+                                key={prof.id}
+                                type="button"
+                                role="checkbox"
+                                aria-checked={checked}
+                                className={`rtl-profile-btn-chip ${
+                                  checked ? 'rtl-profile-btn-chip-active' : ''
+                                }`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setNewBtnProfileIds((prev) =>
+                                    prev.includes(prof.id)
+                                      ? prev.filter((id) => id !== prof.id)
+                                      : [...prev, prof.id]
+                                  );
+                                }}
+                              >
+                                <span
+                                  className={`rtl-check-box ${
+                                    checked ? 'rtl-check-box-checked' : ''
+                                  }`}
+                                  aria-hidden="true"
+                                >
+                                  {checked ? '✓' : ''}
+                                </span>
+                                <span>{prof.name}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <span className="rtl-btn-cmd">
+                          No profiles yet — add one in Profiles first.
+                        </span>
+                      )
+                    )}
+                  </div>
                   <div className="rtl-form-actions">
                     <button
                       type="submit"
@@ -2611,6 +2875,8 @@ export const App: React.FC = () => {
                           setNewBtnSubmit(true);
                           setNewBtnMode('send');
                           setNewBtnCwd('');
+                          setNewBtnVisibility('always');
+                          setNewBtnProfileIds([]);
                         }}
                       >
                         Cancel
@@ -2630,10 +2896,10 @@ export const App: React.FC = () => {
           </div>
 
           <div className="rtl-cmd-dock-list">
-            {focusedEffective.matchedProfile?.visibleButtonIds?.length ? (
+            {focusedEffective.matchedProfile ? (
               <div
                 className="rtl-dock-profile-badge"
-                title={`Filtered by App Profile: ${focusedEffective.matchedProfile.name}`}
+                title={`Active App Profile: ${focusedEffective.matchedProfile.name}`}
               >
                 ⚡ {focusedEffective.matchedProfile.name}
               </div>
@@ -2644,8 +2910,14 @@ export const App: React.FC = () => {
               (() => {
                 const indexed = filterButtonsForProfile(
                   settings.customButtons,
-                  focusedEffective.matchedProfile
+                  focusedEffective.matchedProfile,
+                  settings.appProfiles
                 );
+                if (indexed.length === 0) {
+                  return (
+                    <div className="rtl-cmd-empty">No commands for this mode</div>
+                  );
+                }
                 const sendButtons = indexed.filter(
                   (item) => item.btn.mode !== 'runner'
                 );
@@ -2670,7 +2942,8 @@ export const App: React.FC = () => {
                             sendToPty(
                               formatButtonCommand(
                                 btn,
-                                activeBuffer?.bracketedPasteMode ?? false
+                                activeBuffer?.bracketedPasteMode ?? false,
+                                isSessionWindowsConpty(activeSessionMeta)
                               )
                             );
                             if (effectiveInputMode === 'direct') {

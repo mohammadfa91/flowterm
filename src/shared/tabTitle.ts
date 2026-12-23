@@ -179,6 +179,62 @@ export function extractSubmittedCommandName(rawLine: string): string | null {
   return name;
 }
 
+const KNOWN_SHELL_NAMES = new Set([
+  'shell',
+  'powershell',
+  'windows powershell',
+  'pwsh',
+  'powershell 7',
+  'cmd',
+  'command prompt',
+  'bash',
+  'git bash',
+  'zsh',
+  'wsl',
+  'sh',
+  'fish',
+  'nu',
+  'nushell',
+]);
+
+export function isShellProcessName(
+  procName: string | null | undefined,
+  defaultShellName?: string
+): boolean {
+  if (!procName) {
+    return true;
+  }
+  const normalized = normalizeOscTitle(procName).toLowerCase();
+  if (!normalized) {
+    return true;
+  }
+  if (defaultShellName && normalized === defaultShellName.trim().toLowerCase()) {
+    return true;
+  }
+  if (KNOWN_SHELL_NAMES.has(normalized)) {
+    return true;
+  }
+  // Handle titles like "Administrator: Windows PowerShell" or "pwsh - E:\dir"
+  const head = normalized.split(/\s+[-–—]\s+/)[0]?.trim() || normalized;
+  return KNOWN_SHELL_NAMES.has(head);
+}
+
+export function extractCommandAfterPrompt(lineText: string): string | null {
+  const psMatch = /^\s*PS\s+[A-Za-z]:\\[^<>|*?"]*>\s*(.+)$/.exec(lineText);
+  if (psMatch) {
+    return extractSubmittedCommandName(psMatch[1]);
+  }
+  const cmdMatch = /^\s*[A-Za-z]:\\[^<>|*?"]*>\s*(.+)$/.exec(lineText);
+  if (cmdMatch) {
+    return extractSubmittedCommandName(cmdMatch[1]);
+  }
+  return null;
+}
+
+export function isBareShellPromptLine(lineText: string): boolean {
+  return /^\s*(?:PS\s+)?[A-Za-z]:\\[^<>|*?"]*>\s*$/.test(lineText);
+}
+
 export function formatTabTitle(processName: string, cwd: string): string {
   const proc = processName.trim() || 'shell';
   const folder = extractFolderName(cwd);

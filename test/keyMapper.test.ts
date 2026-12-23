@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  formatPastePayload,
   mapKeyEventToPtySequence,
   matchesCtrlKeyLetter,
+  resolveEscapeSequence,
   resolveShiftEnterSequence,
 } from '../src/webview/keyMapper';
 
@@ -68,5 +70,61 @@ describe('keyMapper', () => {
         makeKeyEvent({ key: 'ز', code: 'KeyC', ctrlKey: true })
       )
     ).toBe('\x03');
+  });
+
+  it('uses win32-input-mode VK_ESCAPE on Windows ConPTY and raw ESC elsewhere', () => {
+    expect(resolveEscapeSequence({ isWindowsConpty: true })).toBe(
+      '\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_'
+    );
+    expect(resolveEscapeSequence({ isWindowsPowerShell: true })).toBe(
+      '\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_'
+    );
+    expect(resolveEscapeSequence({ isWindowsConpty: false })).toBe('\x1b');
+    expect(
+      mapKeyEventToPtySequence(makeKeyEvent({ key: 'Escape' }), {
+        isWindowsConpty: true,
+      })
+    ).toBe('\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_');
+    expect(
+      mapKeyEventToPtySequence(makeKeyEvent({ key: '[', ctrlKey: true }), {
+        isWindowsConpty: true,
+      })
+    ).toBe('\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_');
+    expect(mapKeyEventToPtySequence(makeKeyEvent({ key: 'Escape' }))).toBe(
+      '\x1b'
+    );
+  });
+
+  it('normalizes pasted newlines to CR on Windows ConPTY to prevent [13;5u in agy', () => {
+    expect(
+      formatPastePayload('hi\r\nbye\r\nwelcome', {
+        isWindowsConpty: true,
+        bracketedPasteMode: true,
+      })
+    ).toBe('\x1b[200~hi\rbye\rwelcome\x1b[201~');
+    expect(
+      formatPastePayload('one\ntwo\nthree', {
+        isWindowsConpty: true,
+        bracketedPasteMode: true,
+      })
+    ).toBe('\x1b[200~one\rtwo\rthree\x1b[201~');
+    expect(
+      formatPastePayload('one\r\ntwo', {
+        isWindowsConpty: false,
+        bracketedPasteMode: true,
+      })
+    ).toBe('\x1b[200~one\ntwo\x1b[201~');
+    expect(
+      formatPastePayload('one\r\ntwo', {
+        isWindowsConpty: true,
+        bracketedPasteMode: false,
+      })
+    ).toBe('one\rtwo');
+    expect(
+      formatPastePayload('single line', {
+        isWindowsConpty: true,
+        bracketedPasteMode: true,
+      })
+    ).toBe('single line');
   });
 });

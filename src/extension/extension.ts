@@ -95,7 +95,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('rtlTerminal')) {
-        controller.notifySettingsChanged();
+        controller.notifySettingsChanged(e);
         sidebarProvider.refresh();
       }
     })

@@ -34,6 +34,23 @@ describe('customButtons helpers', () => {
       },
       { label: '   ', command: 'echo hi' },
       { label: 'EmptyCmd', command: '  ' },
+      {
+        label: 'ShellOnly',
+        command: 'agy',
+        visibility: 'defaultOnly',
+      },
+      {
+        label: 'AgyOnly',
+        command: '/resume',
+        visibility: 'profiles',
+        profileIds: ['prof-agy', 'prof-agy'],
+      },
+      {
+        label: 'InvalidProfiles',
+        command: '/oops',
+        visibility: 'profiles',
+        profileIds: [],
+      },
       null,
     ]);
 
@@ -60,6 +77,30 @@ describe('customButtons helpers', () => {
         submit: true,
         mode: 'runner',
         cwd: 'E:\\Project\\App',
+      },
+      {
+        label: 'ShellOnly',
+        command: 'agy',
+        color: DEFAULT_BUTTON_COLOR,
+        submit: true,
+        mode: 'send',
+        visibility: 'defaultOnly',
+      },
+      {
+        label: 'AgyOnly',
+        command: '/resume',
+        color: DEFAULT_BUTTON_COLOR,
+        submit: true,
+        mode: 'send',
+        visibility: 'profiles',
+        profileIds: ['prof-agy'],
+      },
+      {
+        label: 'InvalidProfiles',
+        command: '/oops',
+        color: DEFAULT_BUTTON_COLOR,
+        submit: true,
+        mode: 'send',
       },
     ]);
   });
@@ -111,6 +152,17 @@ describe('customButtons helpers', () => {
         true
       )
     ).toBe('\x1b[200~line1\nline2\x1b[201~');
+    expect(
+      formatButtonCommand(
+        {
+          label: 'MultiAgyWin',
+          command: 'line1\r\nline2\nline3',
+          submit: false,
+        },
+        true,
+        true
+      )
+    ).toBe('\x1b[200~line1\rline2\rline3\x1b[201~');
     expect(
       formatButtonCommand(
         {

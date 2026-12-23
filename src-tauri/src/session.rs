@@ -456,6 +456,39 @@ struct TitleTracker {
     input_line_buffer: String,
 }
 
+fn is_shell_process_name(proc_name: &str, default_shell_name: &str) -> bool {
+    let lower = proc_name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return true;
+    }
+    if lower == default_shell_name.trim().to_ascii_lowercase() {
+        return true;
+    }
+    let head = lower
+        .split(" - ")
+        .next()
+        .unwrap_or(&lower)
+        .trim();
+    matches!(
+        head,
+        "shell"
+            | "powershell"
+            | "windows powershell"
+            | "pwsh"
+            | "powershell 7"
+            | "cmd"
+            | "command prompt"
+            | "bash"
+            | "git bash"
+            | "zsh"
+            | "wsl"
+            | "sh"
+            | "fish"
+            | "nu"
+            | "nushell"
+    )
+}
+
 impl TitleTracker {
     fn new(has_custom_title: bool, default_shell_name: String) -> Self {
         Self {
@@ -474,7 +507,7 @@ impl TitleTracker {
         let osc_is_shell = self
             .osc_process_name
             .as_deref()
-            .map(|p| p.eq_ignore_ascii_case(&self.default_shell_name))
+            .map(|p| is_shell_process_name(p, &self.default_shell_name))
             .unwrap_or(false);
         if let Some(ref osc) = self.osc_process_name {
             if !osc_is_shell {

@@ -45,8 +45,9 @@ export const AppProfilesModal: React.FC<AppProfilesModalProps> = ({
   const [monoFont, setMonoFont] = useState('');
   const [fontSize, setFontSize] = useState('');
   const [lineHeight, setLineHeight] = useState('');
-  const [selectedBtnIds, setSelectedBtnIds] = useState<string[]>([]);
   const [jsonError, setJsonError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [formNotice, setFormNotice] = useState<string | null>(null);
   const [jsonImportOpen, setJsonImportOpen] = useState(false);
   const [jsonText, setJsonText] = useState('');
 
@@ -75,7 +76,7 @@ export const AppProfilesModal: React.FC<AppProfilesModalProps> = ({
     setMonoFont('');
     setFontSize('');
     setLineHeight('');
-    setSelectedBtnIds([]);
+    setFormError(null);
   };
 
   const loadForEdit = (p: AppAutoProfile, idx: number) => {
@@ -99,74 +100,90 @@ export const AppProfilesModal: React.FC<AppProfilesModalProps> = ({
     setMonoFont(p.monoFontFamily ? extractPrimaryFontName(p.monoFontFamily) : '');
     setFontSize(p.fontSize !== undefined ? String(p.fontSize) : '');
     setLineHeight(p.lineHeight !== undefined ? String(p.lineHeight) : '');
-    setSelectedBtnIds(p.visibleButtonIds ?? []);
   };
 
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
+    setFormNotice(null);
+
     const cleanName = name.trim();
     const cleanMatch = matchProcess.trim();
-    if (!cleanName || (!cleanMatch && !matchCwd.trim())) {
+    const cleanCwd = matchCwd.trim();
+    if (!cleanName) {
+      setFormError('Please enter a Profile Name.');
+      return;
+    }
+    if (!cleanMatch && !cleanCwd) {
+      setFormError('Please enter a Match Command / App (e.g. agy) or Folder Filter.');
       return;
     }
 
-    const parsedSize = fontSize.trim() ? Number(fontSize) : NaN;
-    const parsedLine = lineHeight.trim() ? Number(lineHeight) : NaN;
-    const existingId =
-      editingIdx !== null ? profiles[editingIdx]?.id : undefined;
+    try {
+      const parsedSize = fontSize.trim() ? Number(fontSize) : NaN;
+      const parsedLine = lineHeight.trim() ? Number(lineHeight) : NaN;
+      const existingId =
+        editingIdx !== null ? profiles[editingIdx]?.id : undefined;
 
-    const nextProfile: AppAutoProfile = {
-      id: existingId || `profile-${Date.now()}`,
-      name: cleanName,
-      enabled,
-      matchProcess: cleanMatch,
-      ...(matchCwd.trim() ? { matchCwd: matchCwd.trim() } : {}),
-      ...(direction ? { direction } : {}),
-      ...(inputMode ? { inputMode } : {}),
-      ...(bidiMode !== 'inherit'
-        ? { bidiIsolateTokens: bidiMode === 'on' }
-        : {}),
-      ...(persianFont.trim()
-        ? { persianFontFamily: buildFontStack(persianFont, 'persian') }
-        : {}),
-      ...(monoFont.trim()
-        ? { monoFontFamily: buildFontStack(monoFont, 'mono') }
-        : {}),
-      ...(Number.isFinite(parsedSize)
-        ? { fontSize: Math.max(10, Math.min(28, parsedSize)) }
-        : {}),
-      ...(Number.isFinite(parsedLine)
-        ? {
-            lineHeight: Number(
-              Math.max(1.0, Math.min(2.5, parsedLine)).toFixed(2)
-            ),
-          }
-        : {}),
-      ...(selectedBtnIds.length > 0
-        ? { visibleButtonIds: selectedBtnIds }
-        : {}),
-    };
+      const nextProfile: AppAutoProfile = {
+        id: existingId || `profile-${Date.now()}`,
+        name: cleanName,
+        enabled,
+        matchProcess: cleanMatch,
+        ...(cleanCwd ? { matchCwd: cleanCwd } : {}),
+        ...(direction ? { direction } : {}),
+        ...(inputMode ? { inputMode } : {}),
+        ...(bidiMode !== 'inherit'
+          ? { bidiIsolateTokens: bidiMode === 'on' }
+          : {}),
+        ...(persianFont.trim()
+          ? { persianFontFamily: buildFontStack(persianFont, 'persian') }
+          : {}),
+        ...(monoFont.trim()
+          ? { monoFontFamily: buildFontStack(monoFont, 'mono') }
+          : {}),
+        ...(Number.isFinite(parsedSize)
+          ? { fontSize: Math.max(10, Math.min(28, parsedSize)) }
+          : {}),
+        ...(Number.isFinite(parsedLine)
+          ? {
+              lineHeight: Number(
+                Math.max(1.0, Math.min(2.5, parsedLine)).toFixed(2)
+              ),
+            }
+          : {}),
+      };
 
-    if (editingIdx !== null && editingIdx >= 0 && editingIdx < profiles.length) {
-      const next = profiles.map((p, i) => (i === editingIdx ? nextProfile : p));
+      const isEdit =
+        editingIdx !== null && editingIdx >= 0 && editingIdx < profiles.length;
+      const next = isEdit
+        ? profiles.map((p, i) => (i === editingIdx ? nextProfile : p))
+        : [...profiles, nextProfile];
       onUpdateSetting('appProfiles', next);
-    } else {
-      onUpdateSetting('appProfiles', [...profiles, nextProfile]);
+      resetForm();
+      setFormNotice(
+        isEdit
+          ? `Saved profile "${cleanName}".`
+          : `Added profile "${cleanName}".`
+      );
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Failed to save profile.'
+      );
     }
-    resetForm();
   };
 
   const addTemplate = (kind: 'agy' | 'python' | 'ssh') => {
-    const tpl = createTemplateAppProfile(kind);
-    onUpdateSetting('appProfiles', [...profiles, tpl]);
-  };
-
-  const toggleButtonFilter = (btnId: string) => {
-    setSelectedBtnIds((prev) =>
-      prev.includes(btnId)
-        ? prev.filter((id) => id !== btnId)
-        : [...prev, btnId]
-    );
+    setFormError(null);
+    try {
+      const tpl = createTemplateAppProfile(kind);
+      onUpdateSetting('appProfiles', [...profiles, tpl]);
+      setFormNotice(`Added template profile "${tpl.name}".`);
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Failed to add template profile.'
+      );
+    }
   };
 
   return (
@@ -223,16 +240,31 @@ export const AppProfilesModal: React.FC<AppProfilesModalProps> = ({
                   }
                 />
               </label>
-              <label className="rtl-checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={settings.toastOnRunnerEvents !== false}
-                  onChange={(e) =>
-                    onUpdateSetting('toastOnRunnerEvents', e.target.checked)
-                  }
-                />
+              <button
+                type="button"
+                role="checkbox"
+                aria-checked={settings.toastOnRunnerEvents !== false}
+                className="rtl-check-toggle"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUpdateSetting(
+                    'toastOnRunnerEvents',
+                    settings.toastOnRunnerEvents === false
+                  );
+                }}
+              >
+                <span
+                  className={`rtl-check-box ${
+                    settings.toastOnRunnerEvents !== false
+                      ? 'rtl-check-box-checked'
+                      : ''
+                  }`}
+                  aria-hidden="true"
+                >
+                  {settings.toastOnRunnerEvents !== false ? '✓' : ''}
+                </span>
                 <span>Notify on runner dev-server URL & exit</span>
-              </label>
+              </button>
             </div>
           </div>
 
@@ -331,17 +363,31 @@ export const AppProfilesModal: React.FC<AppProfilesModalProps> = ({
                       editingIdx === idx ? 'rtl-btn-list-item-editing' : ''
                     }`}
                   >
-                    <input
-                      type="checkbox"
-                      checked={p.enabled !== false}
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={p.enabled !== false}
                       title="Enable or disable rule"
-                      onChange={(e) => {
+                      className="rtl-check-toggle"
+                      onClick={(e) => {
+                        e.stopPropagation();
                         const next = profiles.map((item, i) =>
-                          i === idx ? { ...item, enabled: e.target.checked } : item
+                          i === idx
+                            ? { ...item, enabled: item.enabled === false }
+                            : item
                         );
                         onUpdateSetting('appProfiles', next);
                       }}
-                    />
+                    >
+                      <span
+                        className={`rtl-check-box ${
+                          p.enabled !== false ? 'rtl-check-box-checked' : ''
+                        }`}
+                        aria-hidden="true"
+                      >
+                        {p.enabled !== false ? '✓' : ''}
+                      </span>
+                    </button>
                     <div className="rtl-btn-meta">
                       <span className="rtl-btn-name">{p.name}</span>
                       <span className="rtl-btn-cmd">
@@ -350,9 +396,16 @@ export const AppProfilesModal: React.FC<AppProfilesModalProps> = ({
                         {p.direction ? ` | ${p.direction.toUpperCase()}` : ''}
                         {p.inputMode ? ` | ${p.inputMode}` : ''}
                         {p.lineHeight ? ` | LH ${p.lineHeight}` : ''}
-                        {p.visibleButtonIds?.length
-                          ? ` | ${p.visibleButtonIds.length} buttons`
-                          : ''}
+                        {(() => {
+                          const linkedCount = settings.customButtons.filter(
+                            (b) =>
+                              b.visibility === 'profiles' &&
+                              b.profileIds?.includes(p.id)
+                          ).length;
+                          return linkedCount > 0
+                            ? ` | ${linkedCount} exclusive btn${linkedCount > 1 ? 's' : ''}`
+                            : '';
+                        })()}
                       </span>
                     </div>
                     <div className="rtl-btn-item-actions">
@@ -388,7 +441,11 @@ export const AppProfilesModal: React.FC<AppProfilesModalProps> = ({
           )}
 
           {/* Add / Edit Rule Form */}
-          <form className="rtl-profiles-section" onSubmit={handleSaveProfile}>
+          <form
+            className="rtl-profiles-section"
+            noValidate
+            onSubmit={handleSaveProfile}
+          >
             <div className="rtl-profiles-section-header">
               <span>
                 {editingIdx !== null
@@ -517,6 +574,7 @@ export const AppProfilesModal: React.FC<AppProfilesModalProps> = ({
                   type="number"
                   min={10}
                   max={28}
+                  step="any"
                   className="rtl-text-input"
                   placeholder="Inherit"
                   value={fontSize}
@@ -530,7 +588,7 @@ export const AppProfilesModal: React.FC<AppProfilesModalProps> = ({
                   type="number"
                   min={1.0}
                   max={2.5}
-                  step={0.05}
+                  step="any"
                   className="rtl-text-input"
                   placeholder="Inherit"
                   value={lineHeight}
@@ -539,31 +597,37 @@ export const AppProfilesModal: React.FC<AppProfilesModalProps> = ({
               </label>
             </div>
 
-            {settings.customButtons.length > 0 && (
-              <div className="rtl-setting-row">
-                <span>
-                  Show Only Selected Right-Dock Buttons When Matched (leave
-                  unchecked to show all)
-                </span>
-                <div className="rtl-profile-btn-chips">
-                  {settings.customButtons.map(
-                    (btn: CustomCommandButton, i: number) => {
-                      const bid = getButtonId(btn, i);
-                      const checked = selectedBtnIds.includes(bid);
-                      return (
-                        <label key={bid} className="rtl-profile-btn-chip">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleButtonFilter(bid)}
-                          />
-                          <span>{btn.label}</span>
-                        </label>
-                      );
-                    }
-                  )}
-                </div>
-              </div>
+            <div className="rtl-setting-row">
+              <span>
+                Button visibility is configured per button inside{' '}
+                <strong>+ Add CMD → Edit → Show In</strong> (Always / Shell
+                Only / Profiles).
+              </span>
+              {editingIdx !== null && profiles[editingIdx] && (() => {
+                const editId = profiles[editingIdx].id;
+                const linked = settings.customButtons.filter(
+                  (b) =>
+                    b.visibility === 'profiles' &&
+                    b.profileIds?.includes(editId)
+                );
+                return linked.length > 0 ? (
+                  <div className="rtl-profile-btn-chips">
+                    {linked.map((btn: CustomCommandButton, i: number) => (
+                      <span
+                        key={getButtonId(btn, i)}
+                        className="rtl-profile-btn-chip"
+                      >
+                        {btn.label}
+                      </span>
+                    ))}
+                  </div>
+                ) : null;
+              })()}
+            </div>
+
+            {formError && <div className="rtl-json-error">{formError}</div>}
+            {formNotice && (
+              <div style={{ color: '#4ade80', fontSize: 11 }}>{formNotice}</div>
             )}
 
             <div className="rtl-form-actions">
@@ -571,7 +635,6 @@ export const AppProfilesModal: React.FC<AppProfilesModalProps> = ({
                 type="submit"
                 className="rtl-send-btn"
                 style={{ flex: 1 }}
-                disabled={!name.trim() || (!matchProcess.trim() && !matchCwd.trim())}
               >
                 {editingIdx !== null ? 'Save Profile' : 'Add Profile'}
               </button>

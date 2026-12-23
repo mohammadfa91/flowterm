@@ -38,6 +38,14 @@ pub enum CustomButtonMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum ButtonVisibilityMode {
+    Always,
+    DefaultOnly,
+    Profiles,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum ToastLevel {
     Info,
     Success,
@@ -71,6 +79,8 @@ pub struct AppAutoProfile {
     pub line_height: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visible_button_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hide_buttons_when_inactive: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +116,10 @@ pub struct CustomCommandButton {
     pub mode: Option<CustomButtonMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<ButtonVisibilityMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

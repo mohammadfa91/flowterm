@@ -1,7 +1,10 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { sanitizeAppProfiles } from '../shared/appProfiles';
+import {
+  migrateLegacyButtonVisibility,
+  sanitizeAppProfiles,
+} from '../shared/appProfiles';
 import { sanitizeCustomButtons } from '../shared/customButtons';
 import {
   DirectionMode,
@@ -108,7 +111,13 @@ export function loadSharedSettings(
     if (fs.existsSync(configPath)) {
       const text = fs.readFileSync(configPath, 'utf8');
       const parsed = JSON.parse(text) as Partial<TerminalSettings>;
-      return sanitizeTerminalSettings(parsed, fallback);
+      const sanitized = sanitizeTerminalSettings(parsed, fallback);
+      const { settings: migrated, migrated: didMigrate } =
+        migrateLegacyButtonVisibility(sanitized);
+      if (didMigrate) {
+        saveSharedSettings(migrated, configPath);
+      }
+      return migrated;
     }
     const baseDir = path.dirname(configPath);
     const legacyPath =
@@ -118,7 +127,8 @@ export function loadSharedSettings(
     if (fs.existsSync(legacyPath)) {
       const text = fs.readFileSync(legacyPath, 'utf8');
       const parsed = JSON.parse(text) as Partial<TerminalSettings>;
-      const migrated = sanitizeTerminalSettings(parsed, fallback);
+      const sanitized = sanitizeTerminalSettings(parsed, fallback);
+      const { settings: migrated } = migrateLegacyButtonVisibility(sanitized);
       saveSharedSettings(migrated, configPath);
       return migrated;
     }

@@ -27,6 +27,7 @@ export interface CustomLauncherConfig {
 }
 
 export type CustomButtonMode = 'send' | 'runner';
+export type ButtonVisibilityMode = 'always' | 'defaultOnly' | 'profiles';
 
 export interface CustomCommandButton {
   id?: string;
@@ -36,6 +37,8 @@ export interface CustomCommandButton {
   submit?: boolean;
   mode?: CustomButtonMode;
   cwd?: string;
+  visibility?: ButtonVisibilityMode;
+  profileIds?: string[];
 }
 
 export type RunnerStatus = 'idle' | 'running' | 'stopping' | 'exited';
@@ -55,6 +58,7 @@ export interface AppAutoProfile {
   fontSize?: number;
   lineHeight?: number;
   visibleButtonIds?: string[];
+  hideButtonsWhenInactive?: boolean;
 }
 
 export interface RunnerStateSummary {
@@ -292,4 +296,5 @@ export type ExtToWebviewMessage =
       rows: number;
     }
   | { type: 'runnerClearView'; runnerId: string }
-  | { type: 'openRunnerModal'; runnerId: string };
+  | { type: 'openRunnerModal'; runnerId: string }
+  | { type: 'hostFocused' };

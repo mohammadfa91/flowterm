@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  extractCommandAfterPrompt,
   extractPromptCwd,
   extractSubmittedCommandName,
   formatTabTitle,
+  isBareShellPromptLine,
+  isShellProcessName,
   normalizeOscTitle,
   parseOsc7Cwd,
 } from '../src/shared/tabTitle';
@@ -58,5 +61,20 @@ describe('tabTitle helpers', () => {
     );
     expect(extractSubmittedCommandName('cd ..')).toBeNull();
     expect(extractSubmittedCommandName('cls')).toBeNull();
+  });
+
+  it('recognizes Windows and Unix shell OSC names and prompt command lines', () => {
+    expect(isShellProcessName('Windows PowerShell', 'powershell')).toBe(true);
+    expect(isShellProcessName('Administrator: Windows PowerShell', 'powershell')).toBe(true);
+    expect(isShellProcessName('pwsh - FlowTerm', 'pwsh')).toBe(true);
+    expect(isShellProcessName('agy', 'powershell')).toBe(false);
+    expect(isShellProcessName('agy - FlowTerm', 'powershell')).toBe(false);
+
+    expect(extractCommandAfterPrompt('PS E:\\Project\\FlowTerm> agy')).toBe('agy');
+    expect(extractCommandAfterPrompt('E:\\Project> python app.py')).toBe('python');
+    expect(extractCommandAfterPrompt('PS E:\\Project> ')).toBeNull();
+
+    expect(isBareShellPromptLine('PS E:\\Project\\FlowTerm> ')).toBe(true);
+    expect(isBareShellPromptLine('PS E:\\Project\\FlowTerm> agy')).toBe(false);
   });
 });

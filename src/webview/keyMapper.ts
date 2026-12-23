@@ -15,6 +15,48 @@ export function matchesCtrlKeyLetter(
   return e.code === `Key${lower.toUpperCase()}`;
 }
 
+export function resolveEscapeSequence(options?: KeyMapOptions): string {
+  // On Windows ConPTY, `conpty.dll` emits `\x1b[?9001h` (win32-input-mode).
+  // Sending a lone raw `\x1b` byte is ambiguous inside ConPTY's VT input parser:
+  // it can be delayed, swallowed inside TUIs like `agy`, or merged with the next
+  // keystroke into Alt+<key>. Sending the explicit Win32 VK_ESCAPE keydown+keyup
+  // record delivers an immediate, unambiguous Escape key in both console-input
+  // apps (PowerShell, CMD, `agy`) and raw VT readers.
+  if (options?.isWindowsConpty || options?.isWindowsPowerShell) {
+    return '\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_';
+  }
+  return '\x1b';
+}
+
+/**
+ * Formats pasted text for PTY submission.
+ * On Windows ConPTY, raw LF (`\n`) inside bracketed paste is translated into
+ * literal `[13;5u` inside Kitty-keyboard TUIs like `agy` and can leave stray
+ * `>> ` continuation lines in PowerShell. Normalizing line endings to `\r`
+ * matches xterm.js and keeps multi-line pastes clean.
+ */
+export function formatPastePayload(
+  text: string,
+  options?: KeyMapOptions
+): string {
+  if (!text) {
+    return '';
+  }
+  if (!text.includes('\n') && !text.includes('\r')) {
+    return text;
+  }
+  const isWindows = Boolean(
+    options?.isWindowsConpty || options?.isWindowsPowerShell
+  );
+  if (options?.bracketedPasteMode) {
+    const normalized = isWindows
+      ? text.replace(/\r?\n/g, '\r')
+      : text.replace(/\r\n/g, '\n');
+    return `\x1b[200~${normalized}\x1b[201~`;
+  }
+  return text.replace(/\r?\n/g, '\r');
+}
+
 export function resolveShiftEnterSequence(options?: KeyMapOptions): string {
   // On Windows ConPTY (PowerShell, cmd, or CLI apps like `agy` inside ConPTY),
   // bracketed LF (\x1b[200~\n\x1b[201~) gets translated to literal "[13;5u" in
@@ -67,7 +109,7 @@ export function mapKeyEventToPtySequence(
       }
     }
     if (e.key === '[') {
-      return '\x1b';
+      return resolveEscapeSequence(options);
     }
     if (e.key === '\\') {
       return '\x1c';
@@ -109,7 +151,7 @@ export function mapKeyEventToPtySequence(
     case 'Tab':
       return e.shiftKey ? '\x1b[Z' : '\t';
     case 'Escape':
-      return '\x1b';
+      return resolveEscapeSequence(options);
     case 'ArrowUp':
       return alt ? '\x1b[1;3A' : '\x1b[A';
     case 'ArrowDown':

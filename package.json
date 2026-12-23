@@ -315,6 +315,10 @@
               "visibleButtonIds": {
                 "type": "array",
                 "items": { "type": "string" }
+              },
+              "hideButtonsWhenInactive": {
+                "type": "boolean",
+                "default": false
               }
             }
           }
@@ -401,6 +405,23 @@
               "cwd": {
                 "type": "string",
                 "description": "Optional working directory when running in 'runner' mode."
+              },
+              "visibility": {
+                "type": "string",
+                "enum": [
+                  "always",
+                  "defaultOnly",
+                  "profiles"
+                ],
+                "default": "always",
+                "description": "Where this button is shown: always, only in normal shell (defaultOnly), or only when selected profiles are active (profiles)."
+              },
+              "profileIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Profile IDs where this button is shown when visibility is 'profiles'."
               }
             }
           }
