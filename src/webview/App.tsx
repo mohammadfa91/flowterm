@@ -179,6 +179,13 @@ export const App: React.FC = () => {
   const [isWindowFocused, setIsWindowFocused] = useState<boolean>(() =>
     typeof document !== 'undefined' ? document.hasFocus() : true
   );
+  const [isShortViewport, setIsShortViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerHeight <= 360 : false
+  );
+  const [compactOverride, setCompactOverride] = useState<boolean | null>(null);
+  const [compactAccordion, setCompactAccordion] = useState<
+    'tabs' | 'controls' | 'commands'
+  >('tabs');
   const [isDragOver, setIsDragOver] = useState(false);
 
   const hiddenImeRef = useRef<HTMLTextAreaElement | null>(null);
@@ -1488,6 +1495,16 @@ export const App: React.FC = () => {
     document.title = label ? `${label} — FlowTerm` : 'FlowTerm';
   }, [activeSessionMeta?.title]);
 
+  // Detect short/compressed viewport height for responsive compact accordion sidebar
+  useEffect(() => {
+    const onResize = () => {
+      setIsShortViewport(window.innerHeight <= 360);
+    };
+    onResize();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
   // Close open toolbar/dock popovers on outside click or Escape
   useEffect(() => {
     if (!showProfileMenu && !showStyleMenu && !showButtonsMenu) {
@@ -1510,6 +1527,525 @@ export const App: React.FC = () => {
       window.removeEventListener('keydown', onKey);
     };
   }, [showProfileMenu, showStyleMenu, showButtonsMenu]);
+
+  const isCompactLayout =
+    compactOverride ?? (surfaceKind === 'panel' || isShortViewport);
+  const hasRunningRunner = useMemo(
+    () =>
+      Object.values(runnerStates).some(
+        (r) => r.status === 'running' || r.status === 'stopping'
+      ),
+    [runnerStates]
+  );
+
+  const selectCompactAccordion = (section: 'tabs' | 'controls' | 'commands') => {
+    setCompactAccordion(section);
+    setShowProfileMenu(false);
+    setShowStyleMenu(false);
+    setShowButtonsMenu(false);
+  };
+
+  const renderTabItems = (vertical = false) =>
+    tabs.map((tab) => {
+      const tabSessionIds = collectSessionIds(tab.root);
+      const paneCount = tabSessionIds.length;
+      const focusSid = tab.focusedSessionId;
+      const tabMeta =
+        sessions.find((s) => s.sessionId === focusSid) ??
+        sessions.find((s) => tabSessionIds.includes(s.sessionId));
+      const isTabActive = activeTab?.tabId === tab.tabId;
+      const titleBase = tabMeta?.title || tabMeta?.shellLabel || 'Shell';
+
+      return (
+        <div
+          key={tab.tabId}
+          title={titleBase}
+          className={`rtl-tab ${vertical ? 'rtl-tab-vertical' : ''} ${
+            isTabActive ? 'rtl-tab-active' : ''
+          }`}
+          onClick={() => {
+            transport.postMessage({
+              type: 'switchSession',
+              sessionId: focusSid,
+            });
+            focusTerminalInput();
+          }}
+        >
+          <span className="rtl-tab-label">
+            {titleBase}
+            {paneCount > 1 ? ` [${paneCount}]` : ''}
+            {tabMeta?.exited ? ' (exited)' : ''}
+          </span>
+          {(surfaceKind === 'editor' || surfaceKind === 'panel') && (
+            <button
+              type="button"
+              className="rtl-tab-dock"
+              title={
+                surfaceKind === 'editor'
+                  ? 'Switch terminal to Bottom Panel'
+                  : 'Switch terminal to Main Window'
+              }
+              aria-label={
+                surfaceKind === 'editor'
+                  ? 'Switch terminal to Bottom Panel'
+                  : 'Switch terminal to Main Window'
+              }
+              onClick={(e) => {
+                e.stopPropagation();
+                transport.postMessage({
+                  type: 'moveSessionSurface',
+                  sessionId: focusSid,
+                  sessionIds: tabSessionIds,
+                  target: surfaceKind === 'editor' ? 'panel' : 'editor',
+                });
+              }}
+            >
+              {surfaceKind === 'editor' ? (
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+                  <rect
+                    x="2"
+                    y="2"
+                    width="12"
+                    height="12"
+                    rx="1.5"
+                    stroke="currentColor"
+                    strokeWidth="1.3"
+                  />
+                  <path
+                    d="M2.5 10.2H13.5"
+                    stroke="currentColor"
+                    strokeWidth="1.3"
+                  />
+                  <rect
+                    x="3"
+                    y="10.8"
+                    width="10"
+                    height="2.4"
+                    fill="currentColor"
+                    opacity="0.7"
+                  />
+                </svg>
+              ) : (
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+                  <rect
+                    x="2"
+                    y="2"
+                    width="12"
+                    height="12"
+                    rx="1.5"
+                    stroke="currentColor"
+                    strokeWidth="1.3"
+                  />
+                  <rect
+                    x="3.4"
+                    y="3.4"
+                    width="9.2"
+                    height="7"
+                    rx="0.6"
+                    fill="currentColor"
+                    opacity="0.6"
+                  />
+                </svg>
+              )}
+            </button>
+          )}
+          {tabs.length > 1 && (
+            <span
+              className="rtl-tab-close"
+              title="Close tab"
+              onClick={(e) => {
+                e.stopPropagation();
+                for (const sid of tabSessionIds) {
+                  transport.postMessage({
+                    type: 'closeSession',
+                    sessionId: sid,
+                  });
+                }
+              }}
+            >
+              ×
+            </span>
+          )}
+        </div>
+      );
+    });
+
+  const renderShellDropdown = (label = '+ Shell') => (
+    <div className="rtl-dropdown-wrap rtl-shell-dropdown">
+      <button
+        type="button"
+        className={`rtl-icon-btn ${
+          showProfileMenu ? 'rtl-icon-btn-active' : ''
+        }`}
+        title="Launch New Shell Session"
+        onClick={(e) => {
+          e.stopPropagation();
+          setShowProfileMenu((v) => !v);
+          setShowStyleMenu(false);
+          setShowButtonsMenu(false);
+        }}
+      >
+        {label}
+      </button>
+      {showProfileMenu && (
+        <div
+          className="rtl-popover rtl-popover-left rtl-shell-popover"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="rtl-popover-header">Launch Shell</div>
+          {profiles.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              className="rtl-menu-item"
+              disabled={!p.available}
+              onClick={() => {
+                setShowProfileMenu(false);
+                transport.postMessage({
+                  type: 'createSession',
+                  profileId: p.id,
+                });
+                focusTerminalInput();
+              }}
+            >
+              <span>{p.label}</span>
+              <span className="rtl-shell-badge">
+                {p.available ? 'Launch' : 'Missing'}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  const renderControlsContent = (compact = false) => (
+    <>
+      {/* Direction mode selector (per-tab / pane override) */}
+      <div
+        className="rtl-pill-group"
+        title="Text Direction for active pane (Ctrl+Shift+D)"
+        style={compact ? { width: '100%' } : undefined}
+      >
+        {(['auto', 'rtl', 'ltr'] as DirectionMode[]).map((mode) => (
+          <button
+            key={mode}
+            type="button"
+            className={`rtl-pill ${
+              directionMode === mode ? 'rtl-pill-active' : ''
+            }`}
+            style={compact ? { flex: 1 } : undefined}
+            onClick={() => {
+              setFocusedPaneOverride({ directionMode: mode });
+              focusTerminalInput();
+            }}
+          >
+            {mode.toUpperCase()}
+          </button>
+        ))}
+      </div>
+
+      {/* Input mode toggle (per-tab / pane override) */}
+      <button
+        type="button"
+        className={`rtl-icon-btn ${
+          effectiveInputMode === 'composer' ? 'rtl-icon-btn-active' : ''
+        }`}
+        title="Toggle Input Mode: Direct PTY vs RTL Composer (Ctrl+Shift+I)"
+        onClick={() =>
+          setFocusedPaneOverride({
+            inputMode: effectiveInputMode === 'direct' ? 'composer' : 'direct',
+          })
+        }
+      >
+        {effectiveInputMode === 'composer' ? 'Composer' : 'Direct PTY'}
+      </button>
+
+      {/* BiDi token isolation toggle */}
+      <button
+        type="button"
+        className={`rtl-icon-btn ${
+          focusedEffective.bidiIsolateTokens ? 'rtl-icon-btn-active' : ''
+        }`}
+        title="Isolate paths, filenames, and code inside RTL text"
+        onClick={() => {
+          updateSetting('bidiIsolateTokens', !settings.bidiIsolateTokens);
+          focusTerminalInput();
+        }}
+      >
+        BiDi
+      </button>
+
+      {/* App Auto Profiles & Shared Preferences */}
+      <button
+        type="button"
+        className={`rtl-icon-btn ${
+          showAppProfilesModal || focusedEffective.matchedProfile
+            ? 'rtl-icon-btn-active'
+            : ''
+        }`}
+        title="Per-App Auto Profiles & Shared Preferences"
+        onClick={() => {
+          setShowProfileMenu(false);
+          setShowStyleMenu(false);
+          setShowButtonsMenu(false);
+          setShowAppProfilesModal(true);
+        }}
+      >
+        {focusedEffective.matchedProfile
+          ? `⚡ ${focusedEffective.matchedProfile.name}`
+          : 'Profiles'}
+      </button>
+
+      {/* Split Pane Controls */}
+      {activeSessionId && (
+        <div
+          className="rtl-pill-group"
+          title="Split active pane"
+          style={compact ? { width: '100%' } : undefined}
+        >
+          <button
+            type="button"
+            className="rtl-pill"
+            style={compact ? { flex: 1 } : undefined}
+            title="Split Right (Horizontal)"
+            onClick={() => handleSplitPane(activeSessionId, 'horizontal')}
+          >
+            ◫
+          </button>
+          <button
+            type="button"
+            className="rtl-pill"
+            style={compact ? { flex: 1 } : undefined}
+            title="Split Down (Vertical)"
+            onClick={() => handleSplitPane(activeSessionId, 'vertical')}
+          >
+            ⬓
+          </button>
+        </div>
+      )}
+
+      {/* Font & Spacing Popover */}
+      <div className="rtl-dropdown-wrap">
+        <button
+          type="button"
+          className={`rtl-icon-btn ${
+            showStyleMenu ? 'rtl-icon-btn-active' : ''
+          }`}
+          style={compact ? { width: '100%' } : undefined}
+          title="Font & Typography Settings"
+          onClick={(e) => {
+            e.stopPropagation();
+            setShowStyleMenu((v) => !v);
+            setShowProfileMenu(false);
+            setShowButtonsMenu(false);
+          }}
+        >
+          {compact ? 'Aa Fonts' : 'Aa'}
+        </button>
+        {showStyleMenu &&
+          (() => {
+            const selectedPersian =
+              extractPrimaryFontName(settings.persianFontFamily) || 'Vazir';
+            const selectedMono = extractPrimaryFontName(
+              settings.monoFontFamily
+            );
+            const installedSet = new Set(installedFonts);
+            const recommendedInstalled = RECOMMENDED_CODE_FONTS.filter((f) =>
+              installedSet.has(f)
+            );
+
+            return (
+              <div
+                className="rtl-popover"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="rtl-setting-row">
+                  <label>
+                    <span>Persian Font</span>
+                  </label>
+                  <select
+                    className="rtl-select"
+                    value={selectedPersian}
+                    onChange={(e) =>
+                      updateSetting(
+                        'persianFontFamily',
+                        buildFontStack(e.target.value, 'persian')
+                      )
+                    }
+                  >
+                    <option value="Vazir">Vazir (Default)</option>
+                    {selectedPersian !== 'Vazir' &&
+                      !installedSet.has(selectedPersian) && (
+                        <option value={selectedPersian}>
+                          {selectedPersian}
+                        </option>
+                      )}
+                    {installedFonts
+                      .filter((f) => f !== 'Vazir')
+                      .map((font) => (
+                        <option key={font} value={font}>
+                          {font}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div className="rtl-setting-row">
+                  <label>
+                    <span>English / Code Font</span>
+                  </label>
+                  <select
+                    className="rtl-select"
+                    value={selectedMono}
+                    onChange={(e) =>
+                      updateSetting(
+                        'monoFontFamily',
+                        buildFontStack(e.target.value, 'mono')
+                      )
+                    }
+                  >
+                    <option value="">Default Monospace</option>
+                    {selectedMono && !installedSet.has(selectedMono) && (
+                      <option value={selectedMono}>{selectedMono}</option>
+                    )}
+                    {recommendedInstalled.length > 0 && (
+                      <optgroup label="Recommended Code Fonts">
+                        {recommendedInstalled.map((font) => (
+                          <option key={`rec-${font}`} value={font}>
+                            {font}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label="All Installed Fonts">
+                      {installedFonts.map((font) => (
+                        <option key={`all-${font}`} value={font}>
+                          {font}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                </div>
+                <div className="rtl-setting-row">
+                  <label>
+                    <span>Font Size</span>
+                    <span>{settings.fontSize}px</span>
+                  </label>
+                  <input
+                    type="range"
+                    min={11}
+                    max={24}
+                    step={1}
+                    value={settings.fontSize}
+                    onChange={(e) =>
+                      updateSetting('fontSize', Number(e.target.value))
+                    }
+                  />
+                </div>
+                <div className="rtl-setting-row">
+                  <label>
+                    <span>Line Height</span>
+                    <span>{settings.lineHeight.toFixed(2)}</span>
+                  </label>
+                  <input
+                    type="range"
+                    min={1.0}
+                    max={2.0}
+                    step={0.05}
+                    value={settings.lineHeight}
+                    onChange={(e) =>
+                      updateSetting('lineHeight', Number(e.target.value))
+                    }
+                  />
+                </div>
+              </div>
+            );
+          })()}
+      </div>
+
+      <button
+        type="button"
+        className={`rtl-icon-btn ${showSearch ? 'rtl-icon-btn-active' : ''}`}
+        title="Search (Ctrl+F)"
+        onClick={() => {
+          setShowSearch((v) => !v);
+          setTimeout(() => searchInputRef.current?.focus(), 10);
+        }}
+      >
+        Find
+      </button>
+
+      <button
+        type="button"
+        className={`rtl-icon-btn ${
+          explorerListing ? 'rtl-icon-btn-active' : ''
+        }`}
+        title="Browse Folder & Files"
+        onClick={() => transport.postMessage({ type: 'browseDirectory' })}
+      >
+        Folder
+      </button>
+
+      <button
+        type="button"
+        className="rtl-icon-btn"
+        title="Clear Terminal"
+        onClick={() => {
+          if (activeSessionId) {
+            transport.postMessage({ type: 'clear', sessionId: activeSessionId });
+          }
+          focusTerminalInput();
+        }}
+      >
+        Clear
+      </button>
+
+      {!compact && (
+        <>
+          <button
+            type="button"
+            className="rtl-icon-btn"
+            title={
+              transport.hostKind === 'desktop'
+                ? 'Open New Shell Tab'
+                : 'Open New Terminal Tab in Main Area'
+            }
+            onClick={() =>
+              transport.postMessage(
+                transport.hostKind === 'desktop'
+                  ? { type: 'createSession' }
+                  : { type: 'openInEditor' }
+              )
+            }
+          >
+            + Tab
+          </button>
+          <button
+            type="button"
+            className="rtl-icon-btn"
+            title="Switch to Compact Accordion Sidebar"
+            aria-label="Switch to Compact Accordion Sidebar"
+            onClick={() => setCompactOverride(true)}
+          >
+            ▤
+          </button>
+        </>
+      )}
+
+      {compact && (
+        <div className="rtl-compact-meta">
+          {copiedNotice && <span className="rtl-status-copied">Copied</span>}
+          {activeBuffer && (
+            <span>
+              {activeBuffer.cols}×{activeBuffer.rows}
+            </span>
+          )}
+          <span>{focusedLineCount} lines</span>
+          <span>UTF-8</span>
+        </div>
+      )}
+    </>
+  );
 
   const activeTab = useMemo(() => {
     if (activeSessionId) {
@@ -1774,464 +2310,16 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Top Toolbar */}
-      <div className="rtl-toolbar">
-        <div className="rtl-tabs-area">
-          <div className="rtl-tabs">
-            {tabs.map((tab) => {
-              const tabSessionIds = collectSessionIds(tab.root);
-              const paneCount = tabSessionIds.length;
-              const focusSid = tab.focusedSessionId;
-              const tabMeta =
-                sessions.find((s) => s.sessionId === focusSid) ??
-                sessions.find((s) => tabSessionIds.includes(s.sessionId));
-              const isTabActive = activeTab?.tabId === tab.tabId;
-              const titleBase = tabMeta?.title || tabMeta?.shellLabel || 'Shell';
-
-              return (
-                <div
-                  key={tab.tabId}
-                  title={titleBase}
-                  className={`rtl-tab ${isTabActive ? 'rtl-tab-active' : ''}`}
-                  onClick={() => {
-                    transport.postMessage({
-                      type: 'switchSession',
-                      sessionId: focusSid,
-                    });
-                    focusTerminalInput();
-                  }}
-                >
-                  <span className="rtl-tab-label">
-                    {titleBase}
-                    {paneCount > 1 ? ` [${paneCount}]` : ''}
-                    {tabMeta?.exited ? ' (exited)' : ''}
-                  </span>
-                  {(surfaceKind === 'editor' || surfaceKind === 'panel') && (
-                    <button
-                      type="button"
-                      className="rtl-tab-dock"
-                      title={
-                        surfaceKind === 'editor'
-                          ? 'Switch terminal to Bottom Panel'
-                          : 'Switch terminal to Main Window'
-                      }
-                      aria-label={
-                        surfaceKind === 'editor'
-                          ? 'Switch terminal to Bottom Panel'
-                          : 'Switch terminal to Main Window'
-                      }
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        transport.postMessage({
-                          type: 'moveSessionSurface',
-                          sessionId: focusSid,
-                          sessionIds: tabSessionIds,
-                          target: surfaceKind === 'editor' ? 'panel' : 'editor',
-                        });
-                      }}
-                    >
-                      {surfaceKind === 'editor' ? (
-                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-                          <rect
-                            x="2"
-                            y="2"
-                            width="12"
-                            height="12"
-                            rx="1.5"
-                            stroke="currentColor"
-                            strokeWidth="1.3"
-                          />
-                          <path
-                            d="M2.5 10.2H13.5"
-                            stroke="currentColor"
-                            strokeWidth="1.3"
-                          />
-                          <rect
-                            x="3"
-                            y="10.8"
-                            width="10"
-                            height="2.4"
-                            fill="currentColor"
-                            opacity="0.7"
-                          />
-                        </svg>
-                      ) : (
-                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-                          <rect
-                            x="2"
-                            y="2"
-                            width="12"
-                            height="12"
-                            rx="1.5"
-                            stroke="currentColor"
-                            strokeWidth="1.3"
-                          />
-                          <rect
-                            x="3.4"
-                            y="3.4"
-                            width="9.2"
-                            height="7"
-                            rx="0.6"
-                            fill="currentColor"
-                            opacity="0.6"
-                          />
-                        </svg>
-                      )}
-                    </button>
-                  )}
-                  {tabs.length > 1 && (
-                    <span
-                      className="rtl-tab-close"
-                      title="Close tab"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        for (const sid of tabSessionIds) {
-                          transport.postMessage({
-                            type: 'closeSession',
-                            sessionId: sid,
-                          });
-                        }
-                      }}
-                    >
-                      ×
-                    </span>
-                  )}
-                </div>
-              );
-            })}
+      {/* Top Toolbar (hidden in compact accordion layout) */}
+      {!isCompactLayout && (
+        <div className="rtl-toolbar">
+          <div className="rtl-tabs-area">
+            <div className="rtl-tabs">{renderTabItems(false)}</div>
+            {renderShellDropdown('+ Shell')}
           </div>
-
-          <div className="rtl-dropdown-wrap rtl-shell-dropdown">
-            <button
-              type="button"
-              className={`rtl-icon-btn ${
-                showProfileMenu ? 'rtl-icon-btn-active' : ''
-              }`}
-              title="Launch New Shell Session"
-              onClick={(e) => {
-                e.stopPropagation();
-                setShowProfileMenu((v) => !v);
-                setShowStyleMenu(false);
-                setShowButtonsMenu(false);
-              }}
-            >
-              + Shell
-            </button>
-            {showProfileMenu && (
-              <div
-                className="rtl-popover rtl-popover-left rtl-shell-popover"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="rtl-popover-header">Launch Shell</div>
-                {profiles.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className="rtl-menu-item"
-                    disabled={!p.available}
-                    onClick={() => {
-                      setShowProfileMenu(false);
-                      transport.postMessage({
-                        type: 'createSession',
-                        profileId: p.id,
-                      });
-                      focusTerminalInput();
-                    }}
-                  >
-                    <span>{p.label}</span>
-                    <span className="rtl-shell-badge">
-                      {p.available ? 'Launch' : 'Missing'}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+          <div className="rtl-controls">{renderControlsContent(false)}</div>
         </div>
-
-        <div className="rtl-controls">
-          {/* Direction mode selector (per-tab / pane override) */}
-          <div className="rtl-pill-group" title="Text Direction for active pane (Ctrl+Shift+D)">
-            {(['auto', 'rtl', 'ltr'] as DirectionMode[]).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                className={`rtl-pill ${
-                  directionMode === mode ? 'rtl-pill-active' : ''
-                }`}
-                onClick={() => {
-                  setFocusedPaneOverride({ directionMode: mode });
-                  focusTerminalInput();
-                }}
-              >
-                {mode.toUpperCase()}
-              </button>
-            ))}
-          </div>
-
-          {/* Input mode toggle (per-tab / pane override) */}
-          <button
-            type="button"
-            className={`rtl-icon-btn ${
-              effectiveInputMode === 'composer' ? 'rtl-icon-btn-active' : ''
-            }`}
-            title="Toggle Input Mode: Direct PTY vs RTL Composer (Ctrl+Shift+I)"
-            onClick={() =>
-              setFocusedPaneOverride({
-                inputMode: effectiveInputMode === 'direct' ? 'composer' : 'direct',
-              })
-            }
-          >
-            {effectiveInputMode === 'composer' ? 'Composer' : 'Direct PTY'}
-          </button>
-
-          {/* BiDi token isolation toggle */}
-          <button
-            type="button"
-            className={`rtl-icon-btn ${
-              focusedEffective.bidiIsolateTokens ? 'rtl-icon-btn-active' : ''
-            }`}
-            title="Isolate paths, filenames, and code inside RTL text"
-            onClick={() => {
-              updateSetting('bidiIsolateTokens', !settings.bidiIsolateTokens);
-              focusTerminalInput();
-            }}
-          >
-            BiDi
-          </button>
-
-          {/* App Auto Profiles & Shared Preferences */}
-          <button
-            type="button"
-            className={`rtl-icon-btn ${
-              showAppProfilesModal || focusedEffective.matchedProfile
-                ? 'rtl-icon-btn-active'
-                : ''
-            }`}
-            title="Per-App Auto Profiles & Shared Preferences"
-            onClick={() => {
-              setShowProfileMenu(false);
-              setShowStyleMenu(false);
-              setShowButtonsMenu(false);
-              setShowAppProfilesModal(true);
-            }}
-          >
-            {focusedEffective.matchedProfile
-              ? `⚡ ${focusedEffective.matchedProfile.name}`
-              : 'Profiles'}
-          </button>
-
-          {/* Split Pane Controls */}
-          {activeSessionId && (
-            <div className="rtl-pill-group" title="Split active pane">
-              <button
-                type="button"
-                className="rtl-pill"
-                title="Split Right (Horizontal)"
-                onClick={() => handleSplitPane(activeSessionId, 'horizontal')}
-              >
-                ◫
-              </button>
-              <button
-                type="button"
-                className="rtl-pill"
-                title="Split Down (Vertical)"
-                onClick={() => handleSplitPane(activeSessionId, 'vertical')}
-              >
-                ⬓
-              </button>
-            </div>
-          )}
-
-          {/* Font & Spacing Popover */}
-          <div className="rtl-dropdown-wrap">
-            <button
-              type="button"
-              className={`rtl-icon-btn ${
-                showStyleMenu ? 'rtl-icon-btn-active' : ''
-              }`}
-              title="Font & Typography Settings"
-              onClick={(e) => {
-                e.stopPropagation();
-                setShowStyleMenu((v) => !v);
-                setShowProfileMenu(false);
-                setShowButtonsMenu(false);
-              }}
-            >
-              Aa
-            </button>
-            {showStyleMenu && (() => {
-              const selectedPersian =
-                extractPrimaryFontName(settings.persianFontFamily) || 'Vazir';
-              const selectedMono = extractPrimaryFontName(
-                settings.monoFontFamily
-              );
-              const installedSet = new Set(installedFonts);
-              const recommendedInstalled = RECOMMENDED_CODE_FONTS.filter((f) =>
-                installedSet.has(f)
-              );
-
-              return (
-                <div
-                  className="rtl-popover"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div className="rtl-setting-row">
-                    <label>
-                      <span>Persian Font</span>
-                    </label>
-                    <select
-                      className="rtl-select"
-                      value={selectedPersian}
-                      onChange={(e) =>
-                        updateSetting(
-                          'persianFontFamily',
-                          buildFontStack(e.target.value, 'persian')
-                        )
-                      }
-                    >
-                      <option value="Vazir">Vazir (Default)</option>
-                      {selectedPersian !== 'Vazir' &&
-                        !installedSet.has(selectedPersian) && (
-                          <option value={selectedPersian}>{selectedPersian}</option>
-                        )}
-                      {installedFonts
-                        .filter((f) => f !== 'Vazir')
-                        .map((font) => (
-                          <option key={font} value={font}>
-                            {font}
-                          </option>
-                        ))}
-                    </select>
-                  </div>
-                  <div className="rtl-setting-row">
-                    <label>
-                      <span>English / Code Font</span>
-                    </label>
-                    <select
-                      className="rtl-select"
-                      value={selectedMono}
-                      onChange={(e) =>
-                        updateSetting(
-                          'monoFontFamily',
-                          buildFontStack(e.target.value, 'mono')
-                        )
-                      }
-                    >
-                      <option value="">Default Monospace</option>
-                      {selectedMono && !installedSet.has(selectedMono) && (
-                        <option value={selectedMono}>{selectedMono}</option>
-                      )}
-                      {recommendedInstalled.length > 0 && (
-                        <optgroup label="Recommended Code Fonts">
-                          {recommendedInstalled.map((font) => (
-                            <option key={`rec-${font}`} value={font}>
-                              {font}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                      <optgroup label="All Installed Fonts">
-                        {installedFonts.map((font) => (
-                          <option key={`all-${font}`} value={font}>
-                            {font}
-                          </option>
-                        ))}
-                      </optgroup>
-                    </select>
-                  </div>
-                  <div className="rtl-setting-row">
-                    <label>
-                      <span>Font Size</span>
-                      <span>{settings.fontSize}px</span>
-                    </label>
-                    <input
-                      type="range"
-                      min={11}
-                      max={24}
-                      step={1}
-                      value={settings.fontSize}
-                      onChange={(e) =>
-                        updateSetting('fontSize', Number(e.target.value))
-                      }
-                    />
-                  </div>
-                  <div className="rtl-setting-row">
-                    <label>
-                      <span>Line Height</span>
-                      <span>{settings.lineHeight.toFixed(2)}</span>
-                    </label>
-                    <input
-                      type="range"
-                      min={1.0}
-                      max={2.0}
-                      step={0.05}
-                      value={settings.lineHeight}
-                      onChange={(e) =>
-                        updateSetting('lineHeight', Number(e.target.value))
-                      }
-                    />
-                  </div>
-                </div>
-              );
-            })()}
-          </div>
-
-          <button
-            type="button"
-            className={`rtl-icon-btn ${showSearch ? 'rtl-icon-btn-active' : ''}`}
-            title="Search (Ctrl+F)"
-            onClick={() => {
-              setShowSearch((v) => !v);
-              setTimeout(() => searchInputRef.current?.focus(), 10);
-            }}
-          >
-            Find
-          </button>
-
-          <button
-            type="button"
-            className={`rtl-icon-btn ${explorerListing ? 'rtl-icon-btn-active' : ''}`}
-            title="Browse Folder & Files"
-            onClick={() => transport.postMessage({ type: 'browseDirectory' })}
-          >
-            Folder
-          </button>
-
-          <button
-            type="button"
-            className="rtl-icon-btn"
-            title="Clear Terminal"
-            onClick={() => {
-              if (activeSessionId) {
-                transport.postMessage({ type: 'clear', sessionId: activeSessionId });
-              }
-              focusTerminalInput();
-            }}
-          >
-            Clear
-          </button>
-
-          <button
-            type="button"
-            className="rtl-icon-btn"
-            title={
-              transport.hostKind === 'desktop'
-                ? 'Open New Shell Tab'
-                : 'Open New Terminal Tab in Main Area'
-            }
-            onClick={() =>
-              transport.postMessage(
-                transport.hostKind === 'desktop'
-                  ? { type: 'createSession' }
-                  : { type: 'openInEditor' }
-              )
-            }
-          >
-            + Tab
-          </button>
-        </div>
-      </div>
+      )}
 
       {/* Main Body: Terminal Column + Narrow Scrollable Right Command Panel */}
       <div className="rtl-main-body">
@@ -2417,9 +2505,293 @@ export const App: React.FC = () => {
       )}
         </div>
 
-        {/* Narrow Right Panel for Custom Command Buttons */}
-        <aside className="rtl-cmd-dock" aria-label="Custom Command Buttons">
-          <div className="rtl-cmd-dock-header">
+        {/* Right Panel: Normal narrow Command Dock OR Compact 90° Side-by-Side Accordion */}
+        <aside
+          className={isCompactLayout ? 'rtl-compact-dock' : 'rtl-cmd-dock'}
+          aria-label={
+            isCompactLayout
+              ? 'Compact Workspace Sidebar'
+              : 'Custom Command Buttons'
+          }
+        >
+          {isCompactLayout && (
+            <>
+              {/* Accordion 1: Opened Tabs */}
+              <div
+                className={`rtl-acc-col ${
+                  compactAccordion === 'tabs' ? 'rtl-acc-col-open' : ''
+                }`}
+              >
+                <button
+                  type="button"
+                  className={`rtl-acc-rail ${
+                    compactAccordion === 'tabs' ? 'rtl-acc-rail-active' : ''
+                  }`}
+                  title="Opened Tabs"
+                  onClick={() => selectCompactAccordion('tabs')}
+                >
+                  <span className="rtl-acc-rail-text">
+                    Tabs{tabs.length > 1 ? ` (${tabs.length})` : ''}
+                  </span>
+                </button>
+                {compactAccordion === 'tabs' && (
+                  <div className="rtl-acc-body">
+                    <div className="rtl-acc-header">
+                      {renderShellDropdown('+ Shell')}
+                      <button
+                        type="button"
+                        className="rtl-icon-btn"
+                        title="New Tab"
+                        onClick={() =>
+                          transport.postMessage(
+                            transport.hostKind === 'desktop'
+                              ? { type: 'createSession' }
+                              : { type: 'openInEditor' }
+                          )
+                        }
+                      >
+                        +
+                      </button>
+                      <button
+                        type="button"
+                        className="rtl-icon-btn"
+                        title="Restore Full Toolbar Layout"
+                        aria-label="Restore Full Toolbar Layout"
+                        onClick={() => setCompactOverride(false)}
+                      >
+                        ⤢
+                      </button>
+                    </div>
+                    <div className="rtl-acc-list">{renderTabItems(true)}</div>
+                  </div>
+                )}
+              </div>
+
+              {/* Accordion 2: Controls */}
+              <div
+                className={`rtl-acc-col ${
+                  compactAccordion === 'controls' ? 'rtl-acc-col-open' : ''
+                }`}
+              >
+                <button
+                  type="button"
+                  className={`rtl-acc-rail ${
+                    compactAccordion === 'controls' ? 'rtl-acc-rail-active' : ''
+                  }`}
+                  title="Controls & Settings"
+                  onClick={() => selectCompactAccordion('controls')}
+                >
+                  <span className="rtl-acc-rail-text">Controls</span>
+                </button>
+                {compactAccordion === 'controls' && (
+                  <div className="rtl-acc-body">
+                    <div className="rtl-acc-controls">
+                      {renderControlsContent(true)}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Accordion 3: Shortcut Commands & Runners */}
+              <div
+                className={`rtl-acc-col ${
+                  compactAccordion === 'commands' ? 'rtl-acc-col-open' : ''
+                }`}
+              >
+                <button
+                  type="button"
+                  className={`rtl-acc-rail ${
+                    compactAccordion === 'commands' ? 'rtl-acc-rail-active' : ''
+                  }`}
+                  title="Shortcut Commands & Runners"
+                  onClick={() => selectCompactAccordion('commands')}
+                >
+                  <span className="rtl-acc-rail-text">
+                    Commands
+                    {hasRunningRunner ? (
+                      <span className="rtl-acc-live-dot" aria-hidden="true" />
+                    ) : null}
+                  </span>
+                </button>
+                {compactAccordion === 'commands' && (
+                  <div className="rtl-acc-body">
+                    <div className="rtl-cmd-dock-header">
+                      <button
+                        type="button"
+                        className={`rtl-cmd-add-top ${
+                          showButtonsMenu ? 'rtl-icon-btn-active' : ''
+                        }`}
+                        title="Add or manage custom command buttons"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setShowButtonsMenu((v) => !v);
+                          setShowProfileMenu(false);
+                          setShowStyleMenu(false);
+                        }}
+                      >
+                        + Add CMD
+                      </button>
+                    </div>
+                    <div className="rtl-cmd-dock-list">
+                      {focusedEffective.matchedProfile ? (
+                        <div
+                          className="rtl-dock-profile-badge"
+                          title={`Active App Profile: ${focusedEffective.matchedProfile.name}`}
+                        >
+                          ⚡ {focusedEffective.matchedProfile.name}
+                        </div>
+                      ) : null}
+                      {settings.customButtons.length === 0 ? (
+                        <div className="rtl-cmd-empty">No commands</div>
+                      ) : (
+                        (() => {
+                          const indexed = filterButtonsForProfile(
+                            settings.customButtons,
+                            focusedEffective.matchedProfile,
+                            settings.appProfiles
+                          );
+                          if (indexed.length === 0) {
+                            return (
+                              <div className="rtl-cmd-empty">
+                                No commands for this mode
+                              </div>
+                            );
+                          }
+                          const sendButtons = indexed.filter(
+                            (item) => item.btn.mode !== 'runner'
+                          );
+                          const runnerButtons = indexed.filter(
+                            (item) => item.btn.mode === 'runner'
+                          );
+                          return (
+                            <>
+                              {sendButtons.map(({ btn, id }) => {
+                                const bg = sanitizeColor(btn.color);
+                                const fg = getContrastTextColor(bg);
+                                return (
+                                  <button
+                                    key={id}
+                                    type="button"
+                                    className="rtl-cmd-btn"
+                                    dir="auto"
+                                    style={{ backgroundColor: bg, color: fg }}
+                                    title={`Run: ${btn.command}${
+                                      btn.submit !== false ? ' ↵' : ''
+                                    }`}
+                                    onClick={() => {
+                                      sendToPty(
+                                        formatButtonCommand(
+                                          btn,
+                                          activeBuffer?.bracketedPasteMode ??
+                                            false,
+                                          isSessionWindowsConpty(
+                                            activeSessionMeta
+                                          )
+                                        )
+                                      );
+                                      if (effectiveInputMode === 'direct') {
+                                        hiddenImeRef.current?.focus();
+                                      }
+                                    }}
+                                  >
+                                    {btn.label}
+                                  </button>
+                                );
+                              })}
+                              {runnerButtons.length > 0 && (
+                                <>
+                                  <div className="rtl-dock-section-label">
+                                    Runners
+                                  </div>
+                                  {runnerButtons.map(({ btn, id }) => {
+                                    const bg = sanitizeColor(btn.color);
+                                    const state = runnerStates[id];
+                                    const status = state?.status ?? 'idle';
+                                    const isRunning =
+                                      status === 'running' ||
+                                      status === 'stopping';
+                                    const crashed =
+                                      status === 'exited' &&
+                                      state?.exitCode !== undefined &&
+                                      state.exitCode !== 0;
+                                    const succeeded =
+                                      status === 'exited' &&
+                                      state?.exitCode === 0;
+                                    const indicator = isRunning
+                                      ? '●'
+                                      : crashed
+                                        ? '!'
+                                        : succeeded
+                                          ? '✓'
+                                          : '▶';
+                                    return (
+                                      <button
+                                        key={id}
+                                        type="button"
+                                        className={`rtl-runner-btn ${
+                                          isRunning
+                                            ? 'rtl-runner-btn-running'
+                                            : crashed
+                                              ? 'rtl-runner-btn-idle rtl-runner-btn-error'
+                                              : 'rtl-runner-btn-idle'
+                                        }`}
+                                        dir="auto"
+                                        style={
+                                          isRunning
+                                            ? ({
+                                                backgroundColor: bg,
+                                                color: getContrastTextColor(bg),
+                                                '--runner-color': bg,
+                                              } as React.CSSProperties)
+                                            : {
+                                                borderLeftColor: crashed
+                                                  ? '#ef4444'
+                                                  : bg,
+                                              }
+                                        }
+                                        title={`${
+                                          isRunning
+                                            ? 'Open running terminal'
+                                            : 'Start runner'
+                                        }: ${btn.command}`}
+                                        onClick={() => {
+                                          transport.postMessage({
+                                            type: 'runnerStart',
+                                            button: { ...btn, id },
+                                          });
+                                        }}
+                                      >
+                                        <span className="rtl-runner-dot">
+                                          {indicator}
+                                        </span>
+                                        <span className="rtl-runner-label">
+                                          {btn.label}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </>
+                              )}
+                            </>
+                          );
+                        })()
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          {(!isCompactLayout || showButtonsMenu) && (
+          <div
+            className={
+              isCompactLayout
+                ? 'rtl-compact-btn-popover-host'
+                : 'rtl-cmd-dock-header'
+            }
+          >
+            {!isCompactLayout && (
             <button
               type="button"
               className={`rtl-cmd-add-top ${showButtonsMenu ? 'rtl-icon-btn-active' : ''}`}
@@ -2433,6 +2805,7 @@ export const App: React.FC = () => {
             >
               + Add CMD
             </button>
+            )}
             {showButtonsMenu && (
               <div
                 className="rtl-popover rtl-buttons-popover"
@@ -2894,7 +3267,9 @@ export const App: React.FC = () => {
               </div>
             )}
           </div>
+          )}
 
+          {!isCompactLayout && (
           <div className="rtl-cmd-dock-list">
             {focusedEffective.matchedProfile ? (
               <div
@@ -3026,6 +3401,7 @@ export const App: React.FC = () => {
               })()
             )}
           </div>
+          )}
         </aside>
       </div>
 
@@ -3218,7 +3594,8 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Compact Status Footer Strip */}
+      {/* Compact Status Footer Strip (hidden in compact accordion layout) */}
+      {!isCompactLayout && (
       <div className="rtl-status-bar">
         <div className="rtl-status-group">
           <span>
@@ -3245,6 +3622,7 @@ export const App: React.FC = () => {
           <span>{focusedLineCount} lines</span>
         </div>
       </div>
+      )}
 
       {isDragOver && (
         <div className="rtl-drop-overlay" aria-hidden="true">

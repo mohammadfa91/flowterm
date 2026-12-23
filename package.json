@@ -146,9 +146,36 @@
         "title": "Clear Terminal",
         "category": "FlowTerm",
         "icon": "$(clear-all)"
+      },
+      {
+        "command": "rtlTerminal.runFile",
+        "title": "Run File in FlowTerm",
+        "category": "FlowTerm",
+        "icon": "$(play)"
       }
     ],
     "menus": {
+      "editor/title/run": [
+        {
+          "command": "rtlTerminal.runFile",
+          "when": "resourceExtname =~ /\\.(py|pyw|js|mjs|cjs|ts|mts|cts|ps1|sh|bat|cmd|rb|go|php)$/i",
+          "group": "navigation"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "rtlTerminal.runFile",
+          "when": "resourceExtname =~ /\\.(py|pyw|js|mjs|cjs|ts|mts|cts|ps1|sh|bat|cmd|rb|go|php)$/i",
+          "group": "navigation"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "rtlTerminal.runFile",
+          "when": "!explorerResourceIsFolder && resourceExtname =~ /\\.(py|pyw|js|mjs|cjs|ts|mts|cts|ps1|sh|bat|cmd|rb|go|php)$/i",
+          "group": "navigation"
+        }
+      ],
       "view/title": [
         {
           "command": "rtlTerminal.openEditor",
@@ -184,6 +211,11 @@
         "command": "rtlTerminal.openEditor",
         "key": "ctrl+shift+alt+t",
         "mac": "cmd+shift+alt+t"
+      },
+      {
+        "command": "rtlTerminal.runFile",
+        "key": "ctrl+shift+alt+r",
+        "mac": "cmd+shift+alt+r"
       },
       {
         "command": "rtlTerminal.toggleDirection",

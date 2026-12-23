@@ -10,7 +10,11 @@ import {
   TerminalSettings,
   WebviewToExtMessage,
 } from '../shared/protocol';
-import { discoverShellProfiles } from './shellProfiles';
+import { discoverShellProfiles, resolveShellLaunch } from './shellProfiles';
+import {
+  buildScriptRunCommand,
+  isRunnableScriptPath,
+} from './scriptRunner';
 import {
   migrateLegacyButtonVisibility,
   sanitizeAppProfiles,
@@ -605,6 +609,70 @@ export class TerminalController
       return;
     }
     this.sessions.get(targetSurface.activeSessionId)?.clear();
+  }
+
+  public async runFileInTerminal(filePath: string): Promise<void> {
+    if (!isRunnableScriptPath(filePath)) {
+      void vscode.window.showWarningMessage(
+        `FlowTerm cannot run this file type: ${path.basename(filePath)}`
+      );
+      return;
+    }
+
+    const fileUri = vscode.Uri.file(filePath);
+    const openDoc = vscode.workspace.textDocuments.find(
+      (doc) => doc.uri.fsPath.toLowerCase() === filePath.toLowerCase()
+    );
+    if (openDoc?.isDirty) {
+      await openDoc.save();
+    }
+
+    const workspaceRoot = vscode.workspace.getWorkspaceFolder(fileUri)?.uri.fsPath;
+    const configuredPython = vscode.workspace
+      .getConfiguration('python', fileUri)
+      .get<string>('defaultInterpreterPath');
+    const pythonPath =
+      configuredPython &&
+      configuredPython !== 'python' &&
+      configuredPython !== 'python3' &&
+      fs.existsSync(configuredPython)
+        ? configuredPython
+        : undefined;
+
+    const target = this.getTargetSurface();
+    const existingSession = target?.activeSessionId
+      ? this.sessions.get(target.activeSessionId)
+      : undefined;
+
+    if (existingSession && !existingSession.exited) {
+      const cmd = buildScriptRunCommand(filePath, existingSession.profileId, {
+        pythonPath,
+        workspaceRoot,
+      });
+      if (!cmd) {
+        return;
+      }
+      this.focusSession(existingSession.sessionId);
+      existingSession.writeInput(`${cmd}\r`);
+      return;
+    }
+
+    const settings = readTerminalSettings();
+    const resolvedProfile = resolveShellLaunch(
+      settings.defaultShell,
+      settings.forceUtf8OnWindows
+    ).profile.id;
+    const cmd = buildScriptRunCommand(filePath, resolvedProfile, {
+      pythonPath,
+      workspaceRoot,
+    });
+    if (!cmd) {
+      return;
+    }
+    this.openBottomTerminal(resolvedProfile, {
+      initialCommand: cmd,
+      cwd: path.dirname(filePath),
+    });
   }
 
   public broadcastCommand(msg: ExtToWebviewMessage): void {

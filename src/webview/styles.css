@@ -1904,6 +1904,202 @@ body,
   color: #ffffff;
 }
 
+/* Compact Side-by-Side 90° Accordion Sidebar (Bottom Panel & Short Windows) */
+.rtl-compact-dock {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  min-height: 0;
+  height: 100%;
+  border-left: 1px solid var(--vscode-panel-border, rgba(255, 255, 255, 0.12));
+  background: var(--vscode-sideBar-background, rgba(255, 255, 255, 0.02));
+  position: relative;
+}
+
+.rtl-acc-col {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  min-height: 0;
+  border-right: 1px solid var(--vscode-panel-border, rgba(255, 255, 255, 0.08));
+}
+
+.rtl-acc-col:last-of-type {
+  border-right: none;
+}
+
+.rtl-acc-col-open {
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.rtl-acc-rail {
+  width: 24px;
+  flex-shrink: 0;
+  border: none;
+  padding: 8px 0;
+  background: rgba(255, 255, 255, 0.02);
+  color: var(--vscode-descriptionForeground, #9ca3af);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.rtl-acc-rail:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--vscode-foreground, #f4f4f5);
+}
+
+.rtl-acc-rail-active {
+  background: rgba(59, 130, 246, 0.16);
+  color: #bfdbfe;
+  box-shadow: inset 2px 0 0 var(--vscode-focusBorder, #60a5fa);
+}
+
+.rtl-acc-rail-text {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  user-select: none;
+}
+
+.rtl-acc-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 6px #22c55e;
+  animation: rtl-runner-pulse 1.9s ease-in-out infinite;
+}
+
+.rtl-acc-body {
+  width: 152px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid var(--vscode-panel-border, rgba(255, 255, 255, 0.08));
+}
+
+.rtl-acc-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 5px;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--vscode-panel-border, rgba(255, 255, 255, 0.1));
+}
+
+.rtl-acc-header .rtl-shell-dropdown {
+  flex: 1;
+  min-width: 0;
+}
+
+.rtl-acc-header .rtl-shell-dropdown > .rtl-icon-btn {
+  width: 100%;
+  padding: 3px 5px;
+  font-size: 11px;
+}
+
+.rtl-acc-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rtl-tab-vertical {
+  width: 100%;
+  max-width: 100%;
+  justify-content: space-between;
+  padding: 4px 6px;
+}
+
+.rtl-tab-vertical .rtl-tab-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.rtl-acc-controls {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 4px;
+}
+
+.rtl-acc-controls > .rtl-icon-btn {
+  flex: 1 1 auto;
+  min-width: 44px;
+  padding: 4px 6px;
+  font-size: 11px;
+}
+
+.rtl-acc-controls > .rtl-dropdown-wrap {
+  width: 100%;
+}
+
+.rtl-compact-meta {
+  width: 100%;
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px solid var(--vscode-panel-border, rgba(255, 255, 255, 0.08));
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--vscode-descriptionForeground, #9ca3af);
+}
+
+.rtl-compact-btn-popover-host {
+  position: static;
+}
+
+.rtl-compact-dock .rtl-popover,
+.rtl-compact-dock .rtl-buttons-popover,
+.rtl-compact-dock .rtl-shell-popover {
+  position: fixed;
+  top: 8px;
+  right: 232px;
+  left: auto;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  z-index: 120;
+}
+
+.rtl-acc-list::-webkit-scrollbar,
+.rtl-acc-controls::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.rtl-acc-list::-webkit-scrollbar-track,
+.rtl-acc-controls::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.rtl-acc-list::-webkit-scrollbar-thumb,
+.rtl-acc-controls::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
 .rtl-json-error {
   color: #f87171;
   font-size: 11px;

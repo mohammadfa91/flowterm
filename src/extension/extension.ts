@@ -89,7 +89,23 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('rtlTerminal.clear', () => {
       controller.clearActiveSession();
-    })
+    }),
+    vscode.commands.registerCommand(
+      'rtlTerminal.runFile',
+      async (resource?: vscode.Uri) => {
+        const targetUri =
+          resource instanceof vscode.Uri
+            ? resource
+            : vscode.window.activeTextEditor?.document.uri;
+        if (!targetUri || targetUri.scheme !== 'file') {
+          void vscode.window.showWarningMessage(
+            'Open or select a local script file to run in FlowTerm.'
+          );
+          return;
+        }
+        await controller.runFileInTerminal(targetUri.fsPath);
+      }
+    )
   );
 
   context.subscriptions.push(
